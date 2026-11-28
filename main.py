@@ -18,9 +18,6 @@ import copy
 # for matching game names spelled with Roman numerals against ones spelled with digits
 import re
 
-# for choosing which line of the presence Discord shows in the headline
-from pypresence.presence import StatusDisplayType
-
 
 def replaceRomanNumerals(name):
     """Rewrite Roman numerals in `name` as digits ("Final Fantasy VII" -> "Final Fantasy 7").
@@ -427,40 +424,45 @@ def getImageFromStorepage():
         coverImageText = None
 
 
-def getGameReviews():    
-    # get the review data for the steam game
-    r = makeWebRequest(f"https://store.steampowered.com/appreviews/{gameSteamID}?json=1")
-    if r == "error":
-        return
-    
-    # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
-    sleep(0.2)
-    
-    if r.status_code != 200:
-        error(f"error code {r.status_code} met when requesting the review score for {gameName}, ignoring")
-        return
-
-    # convert it to a dictionary
-    respone = r.json()
-    
-    # sometimes instead of returning the disered dicationary steam just decides to be quirky
-    # and it returns the dictionary `{'success': 2}` - something which isn't really useful. If this happens we try again :)
-    if respone["success"] != 1:
-        getGameReviews()
-        return
-    
-    response = respone["query_summary"]
-    
-    if response["total_positive"] == 0:
-        return
-    
+def getGameReviews():
+    # Steam retired the appreviews JSON endpoint (it now redirects to the store front page), so the
+    # summary is read from the store page instead, which carries the same two values the
+    # presence shows: the percentage of positive reviews and Steam's rating label.
     global gameReviewScore
     global gameReviewString
-    
-    gameReviewScore = round(
-        (response["total_positive"] / response["total_reviews"]) * 100
-        , 2)
-    gameReviewString = response["review_score_desc"]
+
+    # a review score is decoration; nothing in here may ever take the presence down
+    try:
+        r = makeWebRequest(f"https://store.steampowered.com/app/{gameSteamID}/?l=english")
+        if r == "error":
+            return
+
+        # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
+        sleep(0.2)
+
+        if r.status_code != 200:
+            error(f"error code {r.status_code} met when requesting the review score for {gameName}, ignoring")
+            return
+
+        page = BeautifulSoup(r.text, "html.parser")
+
+        # Steam's own wording: "88% of the 19,509 user reviews in your language are positive"
+        summary = page.find("span", class_="game_review_summary")
+        tooltip = page.find(attrs={"data-tooltip-html": re.compile(r"% of the .* user reviews")})
+        if not summary or not tooltip:
+            return
+
+        percent = re.search(r"(\d+)%", tooltip["data-tooltip-html"])
+        if not percent:
+            return
+
+        gameReviewScore = int(percent.group(1))
+        gameReviewString = summary.get_text(strip=True)
+
+    except Exception as e:
+        # leave the score unset rather than failing the whole presence
+        error(f"could not read the review score for {gameName}, ignoring\nError encountered: {e}")
+        gameReviewScore = 0
 
     
 # searches the steam grid DB or the official steam store to get cover images for games
@@ -945,7 +947,6 @@ def setPresenceDetails():
     details = None
     state = None
     buttons = None
-    statusDisplayType = None
     
     # ignore game if it is in blacklist, case insensitive check
     if gameName.casefold() in map(str.casefold, blacklist):
@@ -964,14 +965,10 @@ def setPresenceDetails():
     # if the game ID is corresponding to "a game on steam" - set the details field to be the real game name
     if appID == defaultAppID or appID == defaultLocalAppID:
         details = gameName
-        # no Discord application exists for this game, so the application's own name is the
-        # generic one; show the details line (the game's name) in the headline instead
-        statusDisplayType = StatusDisplayType.DETAILS
     else:
         # pypresence 4.6+ lets us name the presence after the game Discord matched,
         # the same way native Discord detection displays it
         name = discordGameName or gameName
-        statusDisplayType = StatusDisplayType.NAME
     if activeRichPresence != gameRichPresence:
         if gameRichPresence != "":
             if details == None:
@@ -1015,7 +1012,6 @@ def setPresenceDetails():
     try:
         RPC.update(
             name = name,
-            status_display_type = statusDisplayType,
             details = details, state = state,
             start = startTime,
             large_image = coverImage, large_text = coverImageText,
