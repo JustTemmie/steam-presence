@@ -643,20 +643,22 @@ def getGameDiscordID(loops=0):
     log(f"fetching the Discord game ID for {gameName}")
     r = makeWebRequest("https://discordapp.com/api/v9/games/detectable")
     
-    if r.status_code != 200:
-        error(f"status code {r.status_code} returned whilst trying to find the game's ID from discord")
-
     response = []
     if r == "error":
-        if loops > 3: 
-            error("failed to fetch the list of discord's game IDs")
-            
-        else:
-            getGameDiscordID(loops + 1)
-            return
-    
+        if loops <= 3:
+            return getGameDiscordID(loops + 1)
+        error("failed to fetch the list of discord's game IDs")
+    elif r.status_code != 200:
+        error(f"status code {r.status_code} returned whilst trying to find the game's ID from discord")
     else:
-        response = r.json()
+        try:
+            games = r.json()
+        except ValueError:
+            games = None
+        if isinstance(games, list):
+            response = games
+        else:
+            error("invalid Discord game catalog; using configured game IDs")
     
     ignoredChars = "®©™℠"
     
@@ -679,16 +681,17 @@ def getGameDiscordID(loops=0):
     
     # loop thru all games
     for i in response:
+        if not isinstance(i, dict) or not isinstance(i.get("name"), str) or not i.get("id"):
+            continue
         gameNames = []                      
         gameNames.append(i["name"])
         # for handling demos of games, adding it as a valid discord name because it's easier
         gameNames.append(i["name"] + " demo")
         
         # make a list containing all the names of said game
-        if "aliases" in i:
-            aliases = i["aliases"]
-            for alias in aliases:
-                gameNames.append(alias)
+        aliases = i.get("aliases")
+        if isinstance(aliases, list):
+            gameNames.extend(alias for alias in aliases if isinstance(alias, str))
 
         for j in range(len(gameNames)):
             gameNames[j] = removeChars(
