@@ -1362,9 +1362,14 @@ def main():
                             log(f"Discord IPC not ready yet ({type(e).__name__}), waiting... {attempt}s")
                         sleep(1)
                 else:
-                    error(f"could not reach Discord after 60s, giving up on {gameName}")
+                    # Discord never came up: leave the game as "not yet announced" so the next
+                    # cycle re-enters this branch and tries the connection again from scratch
+                    error(f"could not reach Discord after 60s, will retry {gameName} on the next cycle")
                     RPC = None
                     isPlaying = False
+                    print("----------------------------------------------------------")
+                    sleep(30 * (userID.count(",") + 1))
+                    continue
 
                 # push info to RPC
                 setPresenceDetails()
