@@ -15,6 +15,57 @@ import os
 # for general programing
 import copy
 
+# for matching game names spelled with Roman numerals against ones spelled with digits
+import re
+
+# for choosing which line of the presence Discord shows in the headline
+from pypresence.presence import StatusDisplayType
+
+
+def replaceRomanNumerals(name):
+    """Rewrite Roman numerals in `name` as digits ("Final Fantasy VII" -> "Final Fantasy 7").
+
+    Multi-letter numerals (VII, IV, XIII) are always numerals, so they always convert. A single
+    letter is usually a word or an initial ("X-COM", "D&D", "I'm on Observation Duty"), so it only
+    converts in the position of a sequel number: last, or followed by a subtitle, edition, or digit
+    ("Civilization V", "GTA V: Enhanced", "Ys I").
+    """
+    values = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+
+    def toInt(numeral):
+        total = 0
+        for index, letter in enumerate(numeral):
+            if index + 1 < len(numeral) and values[letter] < values[numeral[index + 1]]:
+                total -= values[letter]
+            else:
+                total += values[letter]
+        return total
+
+    def isValid(numeral):
+        if not re.fullmatch(r"M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})", numeral):
+            return False
+        return 0 < toInt(numeral) < 4000
+
+    # a single letter is a numeral only when it sits where a sequel number goes: after a real word
+    # (not an initial like "S.T.A.L.K.E.R." or "L.A."), and at the end or before a subtitle/edition/digit.
+    # Punctuation on either side ("X-COM", "D-Day", "I'm", "D&D") always means it is a word or initial.
+    precededByWord = r"[A-Za-z]{3,}\s+$"
+    sequelPosition = r"(?i)\A\s*(?:$|:|\b(VR|Legacy|Enhanced|Definitive|Remaster(ed)?|Remake|Director's Cut|HD)\b|\d)"
+
+    def rewrite(match):
+        numeral = match.group(0).upper()
+        if not isValid(numeral):
+            return match.group(0)
+        before, after = name[:match.start()], name[match.end():]
+        if len(numeral) == 1:
+            if not (re.search(precededByWord, before) and re.search(sequelPosition, after)):
+                return match.group(0)
+            if re.search(r"[\-.&',/]", after[:1]) or re.search(r"[\-.&',/]\s*$", before):
+                return match.group(0)
+        return str(toInt(numeral))
+
+    return re.sub(r"\b[MDCLXVI]+\b", rewrite, name, flags=re.IGNORECASE)
+
 try:
     # requesting data from steam's API
     import requests
@@ -365,7 +416,7 @@ def getImageFromStorepage():
         respone = r.json()
         
         coverImage = respone[str(gameSteamID)]["data"]["header_image"]
-        coverImageText = f"{gameName} on Steam"
+        coverImageText = f"{discordGameName or gameName} on Steam"
         # do note this is NOT saved to disk, just in case someone ever adds an entry to the SGDB later on
         
         log(f"successfully found steam's icon for {gameName}")
@@ -675,7 +726,6 @@ def getGameDiscordID(loops=0):
     
     ignoredChars = "®©™℠"
     normalizedName = removeChars(gameName.lower(), ignoredChars)
-    
     # a custom ID the user configured for this game always wins over any automatic match
     # check if the "customGameIDs.json" file exists, if so, open it
     if exists(f"{dirname(abspath(__file__))}/data/customGameIDs.json"):
@@ -711,8 +761,6 @@ def getGameDiscordID(loops=0):
                 discordGameName = i["name"]
                 return
         
-        log(f"could not find the discord game ID for {gameName} via its steam app ID {gameSteamID}, falling back to matching by name")
-    
     # loop thru all games
     for i in response:
         if not isinstance(i, dict) or not isinstance(i.get("name"), str) or not i.get("id"):
@@ -727,6 +775,7 @@ def getGameDiscordID(loops=0):
         if isinstance(aliases, list):
             gameNames.extend(alias for alias in aliases if isinstance(alias, str))
 
+
         for j in range(len(gameNames)):
             gameNames[j] = removeChars(
                 gameNames[j].lower(),
@@ -735,6 +784,24 @@ def getGameDiscordID(loops=0):
         # if it's the same, we successfully found the discord game ID
         if normalizedName in gameNames:
             log(f"found the discord game ID for {normalizedName}")
+            appID = i["id"]
+            discordGameName = i["name"]
+            return
+
+    # nothing matched exactly: compare again with Roman numerals and digits treated as equal
+    # ("Final Fantasy VII" on one side, "Final Fantasy 7" on the other). This only runs when the
+    # exact match failed, so a folded comparison can never override a game that really is named this way.
+    # both spellings are folded, so this also covers a name that is already spelled with digits
+    foldedName = replaceRomanNumerals(normalizedName)
+    for i in response:
+        if not isinstance(i, dict) or not isinstance(i.get("name"), str) or not i.get("id"):
+            continue
+        foldedCandidates = [
+            removeChars(replaceRomanNumerals(candidate.lower()), ignoredChars)
+            for candidate in (i["name"], i["name"] + " demo")
+        ]
+        if foldedName in foldedCandidates:
+            log(f"found the discord game ID for {gameName} by matching Roman numerals ({i['name']})")
             appID = i["id"]
             discordGameName = i["name"]
             return
@@ -878,6 +945,7 @@ def setPresenceDetails():
     details = None
     state = None
     buttons = None
+    statusDisplayType = None
     
     # ignore game if it is in blacklist, case insensitive check
     if gameName.casefold() in map(str.casefold, blacklist):
@@ -896,11 +964,14 @@ def setPresenceDetails():
     # if the game ID is corresponding to "a game on steam" - set the details field to be the real game name
     if appID == defaultAppID or appID == defaultLocalAppID:
         details = gameName
+        # no Discord application exists for this game, so the application's own name is the
+        # generic one; show the details line (the game's name) in the headline instead
+        statusDisplayType = StatusDisplayType.DETAILS
     else:
         # pypresence 4.6+ lets us name the presence after the game Discord matched,
         # the same way native Discord detection displays it
         name = discordGameName or gameName
-    
+        statusDisplayType = StatusDisplayType.NAME
     if activeRichPresence != gameRichPresence:
         if gameRichPresence != "":
             if details == None:
@@ -944,6 +1015,7 @@ def setPresenceDetails():
     try:
         RPC.update(
             name = name,
+            status_display_type = statusDisplayType,
             details = details, state = state,
             start = startTime,
             large_image = coverImage, large_text = coverImageText,
