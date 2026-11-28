@@ -1351,7 +1351,20 @@ def main():
                 # redefine and reconnect to the RPC object
                 log(f"creating new rich presence object for {gameName}")
                 RPC = Presence(client_id=appID)
-                RPC.connect()
+                # the Discord client may not be up yet when this starts (e.g. a sidecar that is
+                # still booting); retry the handshake instead of crashing the whole process
+                for attempt in range(60):
+                    try:
+                        RPC.connect()
+                        break
+                    except Exception as e:
+                        if attempt == 0 or attempt % 10 == 0:
+                            log(f"Discord IPC not ready yet ({type(e).__name__}), waiting... {attempt}s")
+                        sleep(1)
+                else:
+                    error(f"could not reach Discord after 60s, giving up on {gameName}")
+                    RPC = None
+                    isPlaying = False
 
                 # push info to RPC
                 setPresenceDetails()
