@@ -1,5 +1,5 @@
 # creating rich presences for discord
-
+from time import sleep, time
 
 # for errors
 from datetime import datetime
@@ -365,7 +365,7 @@ def getImageFromStorepage():
         respone = r.json()
         
         coverImage = respone[str(gameSteamID)]["data"]["header_image"]
-        coverImageText = f"{discordGameName or gameName} on Steam"
+        coverImageText = f"{gameName} on Steam"
         # do note this is NOT saved to disk, just in case someone ever adds an entry to the SGDB later on
         
         log(f"successfully found steam's icon for {gameName}")
@@ -577,11 +577,12 @@ def getSteamPresence():
             if game_title != gameName:
                 log(f"found game {game_title} played by {sorted_response[i]['personaname']}")
             isPlayingSteamGame = True
-            # Do not reuse a Steam ID when the current player has none.
+            # a missing or non-numeric gameid must not leave the previous game's Steam ID behind
             rawGameID = str(sorted_response[i].get("gameid", ""))
             gameSteamID = int(rawGameID) if rawGameID.isdecimal() else 0
             return game_title
 
+    # nobody is playing anything on steam, so the steam app ID of a previous game must not be used anymore
     isPlayingSteamGame = False
     gameSteamID = 0
     return ""
@@ -647,19 +648,14 @@ def getSteamRichPresence():
 # requests a list of all games recognized internally by discord, if any of the names matches
 # the detected game, save the discord game ID associated with said title to RAM, this is used to report to discord as that game 
 def getGameDiscordID(loops=0):
+    # reset Discord's name of the game, so the name of a previous game can't carry over
+    global discordGameName
+    global appID
+    discordGameName = ""
+
     log(f"fetching the Discord game ID for {gameName}")
     r = makeWebRequest("https://discord.com/api/v10/applications/detectable")
     
-    response = []
-    if r == "error":
-        if loops <= 3:
-            return getGameDiscordID(loops + 1)
-        error("failed to fetch the list of discord's game IDs")
-    elif r.status_code != 200:
-        error(f"status code {r.status_code} returned whilst trying to find the game's ID from discord")
-    global discordGameName
-    discordGameName = ""
-
     response = []
     if r == "error":
         if loops <= 3:
@@ -677,10 +673,10 @@ def getGameDiscordID(loops=0):
         else:
             error("invalid Discord game catalog; using configured game IDs")
     
-    global appID
     ignoredChars = "®©™℠"
     normalizedName = removeChars(gameName.lower(), ignoredChars)
-
+    
+    # a custom ID the user configured for this game always wins over any automatic match
     # check if the "customGameIDs.json" file exists, if so, open it
     if exists(f"{dirname(abspath(__file__))}/data/customGameIDs.json"):
         with open(f"{dirname(abspath(__file__))}/data/customGameIDs.json", "r") as f:
@@ -697,21 +693,25 @@ def getGameDiscordID(loops=0):
                     appID = customID
                     log(f"using custom Discord game ID for {gameName}")
                     return
-
+            
+    # prefer matching by steam app ID, discord lists it in the "third_party_skus" of a game
+    # this avoids mismatches caused by Discord and Steam naming the same game differently
+    # only done if the game was detected thru steam's API, as `gameSteamID` might be outdated otherwise
     if isPlayingSteamGame and gameSteamID:
-        for game in response:
-            if not isinstance(game, dict) or not game.get("id"):
-                continue
-            skus = game.get("third_party_skus")
+        for i in response:
+            skus = i.get("third_party_skus") if isinstance(i, dict) else None
             if isinstance(skus, list) and any(
                 isinstance(sku, dict)
                 and sku.get("distributor") == "steam"
                 and str(sku.get("id")) == str(gameSteamID)
                 for sku in skus
             ):
-                appID = game["id"]
-                log(f"found the Discord game ID for {gameName} via Steam app ID {gameSteamID}")
+                log(f"found the discord game ID for {gameName} via its steam app ID {gameSteamID} ({i['name']})")
+                appID = i["id"]
+                discordGameName = i["name"]
                 return
+        
+        log(f"could not find the discord game ID for {gameName} via its steam app ID {gameSteamID}, falling back to matching by name")
     
     # loop thru all games
     for i in response:
@@ -733,6 +733,8 @@ def getGameDiscordID(loops=0):
                 ignoredChars)
         
         # if it's the same, we successfully found the discord game ID
+        if normalizedName in gameNames:
+            log(f"found the discord game ID for {normalizedName}")
             appID = i["id"]
             discordGameName = i["name"]
             return
@@ -868,7 +870,7 @@ def getLocalPresence():
     
 
 def setPresenceDetails():
-    global discordGameName
+    global activeRichPresence
     global startTime
     global currentGameBlacklisted
     
@@ -896,7 +898,7 @@ def setPresenceDetails():
         details = gameName
     else:
         # pypresence 4.6+ lets us name the presence after the game Discord matched,
-        # same as native Discord detection
+        # the same way native Discord detection displays it
         name = discordGameName or gameName
     
     if activeRichPresence != gameRichPresence:
@@ -943,11 +945,11 @@ def setPresenceDetails():
         RPC.update(
             name = name,
             details = details, state = state,
+            start = startTime,
             large_image = coverImage, large_text = coverImageText,
             small_image = customIconURL, small_text = customIconText,
             buttons=buttons
         )
-        
     except Exception as e:
         error(f"pushing presence failed...\nError encountered: {e}")
 
@@ -1072,6 +1074,7 @@ def main():
     
     global appID
     global startTime
+    global gameName
     global discordGameName
     global gameRichPresence
     global activeRichPresence
