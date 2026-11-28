@@ -32,8 +32,13 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # sha-<40 hex> is the tag Renovate's git-refs datasource tracks against the branch head.
-      # sha-<7 hex> and latest point at the same image and are kept for humans.
+      # v0.<YYYYMMDD>.<run_number> is valid semver and increases with every build, which is what
+      # Renovate's docker datasource needs to propose an update. The sha-* tags tie the image to
+      # its commit and latest is a convenience alias.
+      - name: Compute version tag
+        id: version
+        run: echo "tag=v0.$(date -u +'%Y%m%d').${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -41,9 +46,9 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.version.outputs.tag }}
             type=sha,format=long
             type=sha,format=short
-
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
