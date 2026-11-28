@@ -1,5 +1,5 @@
 # creating rich presences for discord
-from time import sleep, time
+
 
 # for errors
 from datetime import datetime
@@ -365,7 +365,7 @@ def getImageFromStorepage():
         respone = r.json()
         
         coverImage = respone[str(gameSteamID)]["data"]["header_image"]
-        coverImageText = f"{gameName} on Steam"
+        coverImageText = f"{discordGameName or gameName} on Steam"
         # do note this is NOT saved to disk, just in case someone ever adds an entry to the SGDB later on
         
         log(f"successfully found steam's icon for {gameName}")
@@ -657,6 +657,16 @@ def getGameDiscordID(loops=0):
         error("failed to fetch the list of discord's game IDs")
     elif r.status_code != 200:
         error(f"status code {r.status_code} returned whilst trying to find the game's ID from discord")
+    global discordGameName
+    discordGameName = ""
+
+    response = []
+    if r == "error":
+        if loops <= 3:
+            return getGameDiscordID(loops + 1)
+        error("failed to fetch the list of discord's game IDs")
+    elif r.status_code != 200:
+        error(f"status code {r.status_code} returned whilst trying to find the game's ID from discord")
     else:
         try:
             games = r.json()
@@ -723,9 +733,8 @@ def getGameDiscordID(loops=0):
                 ignoredChars)
         
         # if it's the same, we successfully found the discord game ID
-        if normalizedName in gameNames:
-            log(f"found the discord game ID for {normalizedName}")
             appID = i["id"]
+            discordGameName = i["name"]
             return
 
     # if the game was fetched using the local checker, instead of thru steam
@@ -746,7 +755,7 @@ def getImageFromDiscord():
     log("getting icon from Discord")
 
     try: 
-        r = makeWebRequest(f"https://discordapp.com/api/v8/applications/{appID}/rpc")
+        r = makeWebRequest(f"https://discord.com/api/v10/applications/{appID}/rpc")
         if r == "error":
             return
         
@@ -859,10 +868,11 @@ def getLocalPresence():
     
 
 def setPresenceDetails():
-    global activeRichPresence
+    global discordGameName
     global startTime
     global currentGameBlacklisted
     
+    name = None
     details = None
     state = None
     buttons = None
@@ -884,6 +894,10 @@ def setPresenceDetails():
     # if the game ID is corresponding to "a game on steam" - set the details field to be the real game name
     if appID == defaultAppID or appID == defaultLocalAppID:
         details = gameName
+    else:
+        # pypresence 4.6+ lets us name the presence after the game Discord matched,
+        # same as native Discord detection
+        name = discordGameName or gameName
     
     if activeRichPresence != gameRichPresence:
         if gameRichPresence != "":
@@ -907,9 +921,9 @@ def setPresenceDetails():
         if price != None:
             if price == "Free":
                 price = "Free"
-            label = f"{gameName} on steam - {price}"
+            label = f"{discordGameName or gameName} on steam - {price}"
             if len(label) > 32:
-                label = f"{gameName} - {price}"
+                label = f"{discordGameName or gameName} - {price}"
             if len(label) > 32:
                 label = f"get it on steam! - {price}"
             if len(label) > 32:
@@ -927,8 +941,8 @@ def setPresenceDetails():
     
     try:
         RPC.update(
+            name = name,
             details = details, state = state,
-            start = startTime,
             large_image = coverImage, large_text = coverImageText,
             small_image = customIconURL, small_text = customIconText,
             buttons=buttons
@@ -1058,7 +1072,7 @@ def main():
     
     global appID
     global startTime
-    global gameName
+    global discordGameName
     global gameRichPresence
     global activeRichPresence
     global gameSteamID
@@ -1142,6 +1156,7 @@ def main():
     gameReviewScore = 0
     gameReviewString = ""
     gameName = ""
+    discordGameName = ""
     previousGameName = ""
     gameRichPresence = ""
     # the rich presence text that's actually in the current discord presence, set to beaver cause it can't start empty
