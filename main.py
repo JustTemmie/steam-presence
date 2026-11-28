@@ -577,11 +577,13 @@ def getSteamPresence():
             if game_title != gameName:
                 log(f"found game {game_title} played by {sorted_response[i]['personaname']}")
             isPlayingSteamGame = True
-            # Use the gameid from the API response if available
-            if "gameid" in sorted_response[i]:
-                gameSteamID = int(sorted_response[i]["gameid"])
+            # Do not reuse a Steam ID when the current player has none.
+            rawGameID = str(sorted_response[i].get("gameid", ""))
+            gameSteamID = int(rawGameID) if rawGameID.isdecimal() else 0
             return game_title
 
+    isPlayingSteamGame = False
+    gameSteamID = 0
     return ""
 
 # webscrape the "enhanced" rich presence information for your profile
@@ -646,7 +648,7 @@ def getSteamRichPresence():
 # the detected game, save the discord game ID associated with said title to RAM, this is used to report to discord as that game 
 def getGameDiscordID(loops=0):
     log(f"fetching the Discord game ID for {gameName}")
-    r = makeWebRequest("https://discordapp.com/api/v9/games/detectable")
+    r = makeWebRequest("https://discord.com/api/v10/applications/detectable")
     
     response = []
     if r == "error":
@@ -665,8 +667,10 @@ def getGameDiscordID(loops=0):
         else:
             error("invalid Discord game catalog; using configured game IDs")
     
+    global appID
     ignoredChars = "®©™℠"
-    
+    normalizedName = removeChars(gameName.lower(), ignoredChars)
+
     # check if the "customGameIDs.json" file exists, if so, open it
     if exists(f"{dirname(abspath(__file__))}/data/customGameIDs.json"):
         with open(f"{dirname(abspath(__file__))}/data/customGameIDs.json", "r") as f:
@@ -675,14 +679,29 @@ def getGameDiscordID(loops=0):
 
             log(f"loaded {len(gameIDsFile)} custom discord game IDs from disk")
             
-            # add the values from the file directly to the list returned by discord
-            for i in gameIDsFile:
-                response.append({
-                    "name": i,
-                    "id": gameIDsFile[i]
-                })
-            
-    global appID
+            for name, customID in gameIDsFile.items():
+                if customID and normalizedName in (
+                    removeChars(name.lower(), ignoredChars),
+                    removeChars(name.lower() + " demo", ignoredChars),
+                ):
+                    appID = customID
+                    log(f"using custom Discord game ID for {gameName}")
+                    return
+
+    if isPlayingSteamGame and gameSteamID:
+        for game in response:
+            if not isinstance(game, dict) or not game.get("id"):
+                continue
+            skus = game.get("third_party_skus")
+            if isinstance(skus, list) and any(
+                isinstance(sku, dict)
+                and sku.get("distributor") == "steam"
+                and str(sku.get("id")) == str(gameSteamID)
+                for sku in skus
+            ):
+                appID = game["id"]
+                log(f"found the Discord game ID for {gameName} via Steam app ID {gameSteamID}")
+                return
     
     # loop thru all games
     for i in response:
@@ -704,8 +723,8 @@ def getGameDiscordID(loops=0):
                 ignoredChars)
         
         # if it's the same, we successfully found the discord game ID
-        if removeChars(gameName.lower(), ignoredChars) in gameNames:
-            log(f"found the discord game ID for {removeChars(gameName.lower(), ignoredChars)}")
+        if normalizedName in gameNames:
+            log(f"found the discord game ID for {normalizedName}")
             appID = i["id"]
             return
 
