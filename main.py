@@ -1,1115 +1,1453 @@
-# creating rich presences for discord
-from time import sleep, time
-
-# for errors
+# Creating rich presences for Discord from Steam and local games
 from datetime import datetime
-
-# for loading the config file
+import http.cookiejar as cookielib
 import json
-from os.path import exists, dirname, abspath
-
-# for restarting the script on a failed run
-import sys 
 import os
-
-# for general programing
-import copy
+from os.path import abspath, dirname, exists, join
+import re
+import signal
+import sys
+from time import sleep, time
+import traceback
 
 try:
-    # requesting data from steam's API
-    import requests
-
-    # creating rich presences for discord
-    from pypresence import Presence
-
-    # used to get the game's cover art
-    from steamgrid import SteamGridDB
-    
-    # used as a backup when cover art
     from bs4 import BeautifulSoup
-    
-    # used to check applications that are open locally
     import psutil
-    
-    # used to load cookies for non-steam games
-    import http.cookiejar as cookielib
-
-except:
-    answer = input("looks like either requests, pypresence, steamgrid, psutil, or beautifulSoup is not installed, do you want to install them? (y/n) ")
-    if answer.lower() == "y":
-        from os import system
-        print("installing required packages...")
-        system(f"python3 -m pip install -r {dirname(abspath(__file__))}/requirements.txt")
-        
-        from pypresence import Presence
-        from steamgrid import SteamGridDB
-        from bs4 import BeautifulSoup
-        import psutil
-        import requests
-        import http.cookiejar as cookielib
-        
-        print("\npackages installed and imported successfully!")
-
-# just shorthand for logs and errors - easier to write in script
-def log(log):
-    print(f"[{datetime.now().strftime('%b %d %Y - %H:%M:%S')}] {log}")
-
-def error(error):
-    print(f"    ERROR: [{datetime.now().strftime('%b %d %Y - %H:%M:%S')}] {error}")
-
-# i've gotten the error `requests.exceptions.ConnectionError: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))` a lot;
-# this just seems to sometimes happens if your network conection is a bit wack, this function is a replacement for requests.get() and basically just does error handling and stuff
-def makeWebRequest(URL, loops=0):
-    try:
-        r = requests.get(
-            URL,
-            headers = {
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"
-            }
+    from pypresence import Presence
+    from pypresence.payloads import Payload
+    from pypresence.exceptions import (
+        ConnectionTimeout,
+        DiscordError,
+        DiscordNotFound,
+        InvalidID,
+        InvalidPipe,
+        PipeClosed,
+        PyPresenceException,
+        ResponseTimeout,
+        ServerError,
+    )
+    import requests
+    from steamgrid import SteamGridDB
+except ImportError:
+    if sys.stdin and sys.stdin.isatty():
+        answer = input(
+            "Looks like either requests, pypresence, steamgrid, psutil, or "
+            "beautifulsoup4 is not installed. Do you want to install them? (y/n) "
         )
-        return r
-    except Exception as e:
-        if loops > 10:
-            error(f"falling back... the script got caught in a loop while fetching data from `{URL}`")
-            return "error"
-        elif "104 'Connection reset by peer'" in str(e):
-            return makeWebRequest(URL, loops+1)
+        if answer.lower() == "y":
+            import subprocess
+
+            print("installing required packages...")
+            subprocess.check_call(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "install",
+                    "-r",
+                    join(dirname(abspath(__file__)), "requirements.txt"),
+                ]
+            )
+            from bs4 import BeautifulSoup
+            import psutil
+            from pypresence import Presence
+            from pypresence.payloads import Payload
+            from pypresence.exceptions import (
+                ConnectionTimeout,
+                DiscordError,
+                DiscordNotFound,
+                InvalidID,
+                InvalidPipe,
+                PipeClosed,
+                PyPresenceException,
+                ResponseTimeout,
+                ServerError,
+            )
+            import requests
+            from steamgrid import SteamGridDB
+
+            print("\npackages installed and imported successfully!")
         else:
-            # error(f"falling back... exception met whilst trying to fetch data from `{URL}`\nfull error: {e}")
-            return "error"
+            sys.exit(1)
+    else:
+        print(
+            "ERROR: Missing required Python packages. Install them with: "
+            f"{sys.executable} -m pip install -r {join(dirname(abspath(__file__)), 'requirements.txt')}",
+            flush=True,
+        )
+        sys.exit(1)
+
+
+BASE_DIR = dirname(abspath(__file__))
+DATA_DIR = join(BASE_DIR, "data")
+CURRENT_VERSION = "v1.12.4"
+
+USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64)"
+DISCORD_DETECTABLE_URLS = (
+    "https://discord.com/api/v10/applications/detectable",
+    "https://discord.com/api/v9/applications/detectable",
+)
+DISCORD_APP_RPC_URL = "https://discord.com/api/v10/applications/{app_id}/rpc"
+DETECTABLE_CACHE_TTL_SECONDS = 6 * 3600  # 6 hours
+REQUEST_TIMEOUT_SECONDS = 15
+
+DEFAULT_SETTINGS = {
+    "STEAM_API_KEY": "STEAM_API_KEY",
+    "USER_IDS": "USER_ID",
+    "DISCORD_APPLICATION_ID": "869994714093465680",
+    "FETCH_STEAM_RICH_PRESENCE": True,
+    "FETCH_STEAM_REVIEWS": False,
+    "ADD_STEAM_STORE_BUTTON": False,
+    "STEAM_STORE_REGION": "us",
+    "WEB_SCRAPE": False,
+    "COVER_ART": {
+        "STEAM_GRID_DB": {
+            "ENABLED": False,
+            "STEAM_GRID_API_KEY": "STEAM_GRID_API_KEY",
+        },
+        "USE_STEAM_STORE_FALLBACK": True,
+    },
+    "LOCAL_GAMES": {
+        "ENABLED": False,
+        "LOCAL_DISCORD_APPLICATION_ID": "1062648118375616594",
+        "GAMES": [
+            "processName1",
+            "processName2",
+            "processName3",
+        ],
+    },
+    "GAME_OVERWRITE": {
+        "ENABLED": False,
+        "NAME": "NAME",
+        "SECONDS_SINCE_START": 0,
+    },
+    "CUSTOM_ICON": {
+        "ENABLED": False,
+        "URL": "https://raw.githubusercontent.com/JustTemmie/steam-presence/main/readmeimages/defaulticon.png",
+        "TEXT": "Steam Presence on Discord",
+    },
+    "BLACKLIST": [
+        "game1",
+        "game2",
+        "game3",
+    ],
+    "WHITELIST": [],
+}
+
+IGNORED_CHARS = "®©™℠"
+IGNORED_CHARS_TABLE = str.maketrans("", "", IGNORED_CHARS)
+
+# In-memory cache for Discord's detectable applications list (~13MB)
+_detectableAppsCache = None
+_detectableAppsCacheTime = 0.0
+
+# Cached last valid config so transient syntax errors during user edits do not crash the service
+_lastValidConfig = None
+
+# Shutdown flag controlled by SIGTERM / SIGINT
+_shutdownRequested = False
+
+# Runtime state (kept as module globals for backward compatibility with helper signatures)
+currentVersion = CURRENT_VERSION
+userID = ""
+userIDs = []
+activeSteamUserID = ""
+steamAPIKey = ""
+localGames = []
+defaultAppID = ""
+defaultLocalAppID = ""
+blacklist = []
+whitelist = []
+currentGameBlacklisted = False
+
+appID = ""
+startTime = 0
+gameName = ""
+gameRichPresence = ""
+activeRichPresence = None
+gameSteamID = 0
+gameReviewScore = 0
+gameReviewString = ""
+isPlaying = False
+isPlayingLocalGame = False
+isPlayingSteamGame = False
+
+coverImage = None
+coverImageText = None
+
+RPC = None
+rpcConnected = False
+sgdb = None
+_sgdbApiKey = None
+
+gridEnabled = False
+steamStoreCoverartBackup = True
+customIconURL = None
+customIconText = None
+
+addSteamStoreButton = False
+steamStoreRegion = "us"
+
+
+def log(message):
+    print(f"[{datetime.now().strftime('%b %d %Y - %H:%M:%S')}] {message}", flush=True)
+
+
+def error(message):
+    print(
+        f"    ERROR: [{datetime.now().strftime('%b %d %Y - %H:%M:%S')}] {message}",
+        flush=True,
+    )
+
+
+def deepMerge(defaults: dict, overrides: dict) -> dict:
+    """Recursively merge user overrides onto default settings."""
+    merged = {}
+    for key, value in defaults.items():
+        if isinstance(value, dict):
+            merged[key] = deepMerge(value, {})
+        elif isinstance(value, list):
+            merged[key] = list(value)
+        else:
+            merged[key] = value
+
+    if not isinstance(overrides, dict):
+        return merged
+
+    for key, value in overrides.items():
+        if key in merged and isinstance(merged[key], dict) and isinstance(value, dict):
+            merged[key] = deepMerge(merged[key], value)
+        else:
+            merged[key] = value
+
+    return merged
+
+
+def makeWebRequest(url: str, retries: int = 3, timeout: int = REQUEST_TIMEOUT_SECONDS):
+    """Perform an HTTP GET request with timeout and transient-error retries.
+
+    Returns a requests.Response object on success, or None on network failure.
+    """
+    last_exc = None
+    for attempt in range(retries + 1):
+        try:
+            response = requests.get(
+                url,
+                headers={"User-Agent": USER_AGENT},
+                timeout=timeout,
+            )
+            if response.status_code in (429, 500, 502, 503, 504) and attempt < retries:
+                sleep(min(2**attempt, 5))
+                continue
+            return response
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            last_exc = exc
+            if attempt < retries:
+                sleep(min(1.5 * (attempt + 1), 5))
+                continue
+        except requests.exceptions.RequestException as exc:
+            last_exc = exc
+            break
+
+    error(f"failed to fetch data from `{url}`: {last_exc}")
+    return None
+
+
+def safeJson(response, context: str = ""):
+    """Safely decode JSON from a requests.Response, returning None on failure."""
+    try:
+        return response.json()
+    except (ValueError, TypeError) as exc:
+        label = f" ({context})" if context else ""
+        error(f"failed to parse JSON response{label}: {exc}")
+        return None
+
+
+def ensureDataDir():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    defaults = {
+        "icons.txt": "",
+        "games.txt": "",
+        "customGameIDs.json": "{}\n",
+    }
+    for filename, content in defaults.items():
+        filepath = join(DATA_DIR, filename)
+        if not exists(filepath):
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(content)
+
 
 def getMetaFile():
-    if exists(f"{dirname(__file__)}/data/meta.json"):
-        with open(f"{dirname(__file__)}/data/meta.json", "r") as f:
-            metaFile = json.load(f)
-    
-    elif exists(f"{dirname(__file__)}/meta.json"):
-        with open(f"{dirname(__file__)}/meta.json", "r") as f:
-            metaFile = json.load(f)
-    
-    else:
-        # remove in 1.12? maybe 1.13 - whenever i do anything else with the meta file - just make this throw an error instead
-        log("couldn't find the the meta file, creating new one")
-        with open(f"{dirname(__file__)}/meta.json", "w") as f:
-            metaFile = json.dump({"structure-version": "0"}, f)
-        
-        return getMetaFile()
-        
-    return metaFile
+    data_meta = join(DATA_DIR, "meta.json")
+    root_meta = join(BASE_DIR, "meta.json")
+
+    if exists(data_meta):
+        with open(data_meta, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    if exists(root_meta):
+        with open(root_meta, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    log("couldn't find the meta file, creating new one")
+    os.makedirs(DATA_DIR, exist_ok=True)
+    meta = {"structure-version": "0"}
+    with open(root_meta, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    return meta
+
 
 def writeToMetaFile(keys: list, value):
-    metaFile = getMetaFile()
-    
-    for i in range(len(keys) - 1):
-        metaFile = metaFile[keys[i]]
-    
-    metaFile[keys[-1]] = value
-    
-    with open(f"{dirname(__file__)}/data/meta.json", "w") as f:
-        json.dump(metaFile, f)
-    
-    
-    
-# opens the config file and loads the data
+    meta_root = getMetaFile()
+    cursor = meta_root
+    for key in keys[:-1]:
+        if key not in cursor or not isinstance(cursor[key], dict):
+            cursor[key] = {}
+        cursor = cursor[key]
+    cursor[keys[-1]] = value
+
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(join(DATA_DIR, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta_root, f)
+
+
 def getConfigFile():
-    # the default settings, don't use exampleConfig.json as people might change that
-    defaultSettings = {
-        "STEAM_API_KEY": "STEAM_API_KEY",
-        "USER_IDS": "USER_ID",
+    global _lastValidConfig
 
-        "DISCORD_APPLICATION_ID": "869994714093465680",
+    config_path = join(BASE_DIR, "config.json")
+    example_path = join(BASE_DIR, "exampleconfig.json")
 
-        "FETCH_STEAM_RICH_PRESENCE": True,
-        "FETCH_STEAM_REVIEWS": False,
-        "ADD_STEAM_STORE_BUTTON": False,
-        "STEAM_STORE_REGION": "us",
-        
-        "WEB_SCRAPE": False,
-        
-        "COVER_ART": {
-            "STEAM_GRID_DB": {
-                "ENABLED": False,
-                "STEAM_GRID_API_KEY": "STEAM_GRID_API_KEY"
-            },
-            "USE_STEAM_STORE_FALLBACK": True
-        },
-
-        "LOCAL_GAMES": {
-            "ENABLED": False,
-            "LOCAL_DISCORD_APPLICATION_ID": "1062648118375616594",
-            "GAMES": [
-                "processName1",
-                "processName2",
-                "processName3"
-            ]
-        },
-
-        "GAME_OVERWRITE": {
-            "ENABLED": False,
-            "NAME": "NAME",
-            "SECONDS_SINCE_START": 0
-        },
-
-        "CUSTOM_ICON": {
-            "ENABLED": False,
-            "URL": "https://raw.githubusercontent.com/JustTemmie/steam-presence/main/readmeimages/defaulticon.png",
-            "TEXT": "Steam Presence on Discord"
-        },
-  
-        "BLACKLIST" : [
-            "game1",
-            "game2",
-            "game3"
-        ],
-
-        "WHITELIST" : []
-    }
-
-    if exists(f"{dirname(abspath(__file__))}/config.json"):
-        with open(f"{dirname(abspath(__file__))}/config.json", "r") as f:
-            userSettings = json.load(f)
-    
-    elif exists(f"{dirname(abspath(__file__))}/exampleconfig.json"):
-        with open(f"{dirname(abspath(__file__))}/exampleconfig.json", "r") as f:
-            userSettings = json.load(f)
-    
+    if exists(config_path):
+        chosen_path = config_path
+    elif exists(example_path):
+        chosen_path = example_path
     else:
         error("Config file not found. Please read the readme and create a config file.")
-        exit()
-    
-        
-    # if something isn't speficied in the user's config file, fill it in with data from the default settings 
-    settings = {**defaultSettings, **userSettings}
-    for key, value in defaultSettings.items():
-        if key in settings and isinstance(value, dict):
-            settings[key] = {**value, **settings[key]}
-            
-    
+        sys.exit(1)
+
+    try:
+        with open(chosen_path, "r", encoding="utf-8") as f:
+            user_settings = json.load(f)
+    except (json.JSONDecodeError, OSError) as exc:
+        error(f"failed to read `{chosen_path}`: {exc}")
+        if _lastValidConfig is not None:
+            error("keeping previously loaded valid config until file is fixed")
+            return _lastValidConfig
+        sys.exit(1)
+
+    settings = deepMerge(DEFAULT_SETTINGS, user_settings)
+    _lastValidConfig = settings
     return settings
 
-def removeChars(inputString: str, ignoredChars: str) -> str:
-    # removes all characters in the ingoredChars string from the inputString
-    for ignoredChar in ignoredChars:
-        if ignoredChar in inputString:
-            for j in range(len(inputString) - 1, 0, -1):
-                if inputString[j] in ignoredChar:
-                    inputString = inputString[:j] + inputString[j+1:]
 
-    return inputString
+def parseUserIDs(raw_user_ids) -> list:
+    if isinstance(raw_user_ids, str):
+        return [uid.strip() for uid in raw_user_ids.split(",") if uid.strip()]
+    if isinstance(raw_user_ids, list):
+        return [str(uid).strip() for uid in raw_user_ids if str(uid).strip()]
+    error(
+        'type error whilst reading the USER_IDS field, please make sure the formatting is correct '
+        '(e.g. `"USER_IDS": "76561198845672697"` or `["id1", "id2"]`)'
+    )
+    return []
 
 
-def getImageFromSGDB(loops=0):
+def removeChars(inputString: str, ignoredChars: str = IGNORED_CHARS) -> str:
+    """Remove all characters in ignoredChars from inputString."""
+    if not inputString:
+        return ""
+    if ignoredChars == IGNORED_CHARS:
+        return inputString.translate(IGNORED_CHARS_TABLE)
+    return inputString.translate(str.maketrans("", "", ignoredChars))
+
+
+def normalizeGameName(name: str) -> str:
+    return removeChars(name.lower(), IGNORED_CHARS).strip()
+
+
+def sanitizeDiscordText(text, max_len: int = 128):
+    """Ensure Discord RPC text fields satisfy Discord's 2..128 character constraints."""
+    if text is None:
+        return None
+    cleaned = str(text).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) == 1:
+        cleaned = f"{cleaned} "
+    elif len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned
+
+
+def isGameFiltered(name: str) -> bool:
+    """Return True if the game should be hidden by blacklist or whitelist."""
+    global currentGameBlacklisted
+
+    lowered = name.casefold()
+    if lowered in (item.casefold() for item in blacklist):
+        if not currentGameBlacklisted:
+            log(f"{name} is in blacklist, not creating RPC object.")
+            currentGameBlacklisted = True
+        return True
+
+    currentGameBlacklisted = False
+
+    if whitelist and lowered not in (item.casefold() for item in whitelist):
+        log(f"{name} is not in whitelist, not creating RPC object.")
+        return True
+
+    return False
+
+
+def getImageFromSGDB():
     global coverImage
     global coverImageText
-    
-    log("searching for an icon using the SGDB")
-    # searches SGDB for the game you're playing
-    results = sgdb.search_game(gameName)
-    
-    if len(results) == 0:
-        log(f"could not find anything on SGDB")
+
+    if sgdb is None:
         return
 
-    
+    log("searching for an icon using SGDB")
+    try:
+        results = sgdb.search_game(gameName)
+    except Exception as exc:
+        error(f"failed searching SGDB for {gameName}: {exc}")
+        return
+
+    if not results:
+        log("could not find anything on SGDB")
+        return
+
     log(f"found the game {results[0]} on SGDB")
-    gridAppID = results[0].id
-    
-    # searches for icons
-    gridIcons = sgdb.get_icons_by_gameid(game_ids=[gridAppID])
-    
-    # makes sure anything was returned at all
-    if gridIcons != None:
-    
-        # throws the icons into a dictionary with the required information, then sorts them using the icon height
-        gridIconsDict = {}
-        for i, gridIcon in enumerate(gridIcons):
-            gridIconsDict[i] = [gridIcon.height, gridIcon._nsfw, gridIcon.url, gridIcon.mime, gridIcon.author.name, gridIcon.id]
-        
-        gridIconsDict = (sorted(gridIconsDict.items(), key=lambda x:x[1], reverse=True))
-        
-        
-        # does a couple checks before making it the cover image
-        for i in range(0, len(gridIconsDict)):
-            entry = gridIconsDict[i][1]
-            # makes sure image is not NSFW
-            if entry[1] == False:
-                # makes sure it's not an .ico file - discord cannot display these
-                if entry[3] == "image/png":
-                    # sets the link, and gives credit to the artist if anyone hovers over the icon
-                    coverImage = entry[2]
-                    coverImageText = f"Art by {entry[4]} on SteamGrid DB"
-                    log("successfully retrived icon from SGDB")
-                    # saves this data to disk
-                    with open(f'{dirname(abspath(__file__))}/data/icons.txt', 'a') as icons:
-                        icons.write(f"{gameName.lower()}={coverImage}||{coverImageText}\n")
-                        icons.close()
-                    return
-        
-        log("failed, trying to load from the website directly")
-        # if the game doesn't have any .png files for the game, try to web scrape them from the site
-        for i in range(0, len(gridIconsDict)):
-            entry = gridIconsDict[i][1]
-            # makes sure image is not NSFW
-            if entry[1] == False:
-                URL = f"https://www.steamgriddb.com/icon/{entry[5]}"
-                page = makeWebRequest(URL)
-                if page == "error":
-                    return
-                
-                if page.status_code != 200:
-                    error(f"status code {page.status_code} recieved when trying to web scrape SGDB, ignoring")
-                    return
+    grid_app_id = results[0].id
 
-                # web scraping, this code is messy
-                soup = BeautifulSoup(page.content, "html.parser")
+    try:
+        grid_icons = sgdb.get_icons_by_gameid(game_ids=[grid_app_id])
+    except Exception as exc:
+        error(f"failed fetching icons from SGDB for {gameName}: {exc}")
+        return
 
-                img = soup.find("meta", property="og:image")
-                
-                coverImage = img["content"]
-                coverImageText = f"Art by {entry[4]} on SteamGrid DB"
-
-                log("successfully retrived icon from SGDB")
-
-                # saves data to disk
-                with open(f'{dirname(abspath(__file__))}/data/icons.txt', 'a') as icons:
-                    icons.write(f"{gameName.lower()}={coverImage}||{coverImageText}\n")
-                    icons.close()
-                return
-        
-        log("failed to fetch icon from SGDB")
-    
-    else:
+    if not grid_icons:
         log(f"SGDB doesn't seem to have any entries for {gameName}")
+        return
+
+    sorted_icons = sorted(
+        grid_icons,
+        key=lambda icon: getattr(icon, "height", 0) or 0,
+        reverse=True,
+    )
+
+    ensureDataDir()
+    icons_path = join(DATA_DIR, "icons.txt")
+
+    # Prefer non-NSFW PNG icons directly
+    for grid_icon in sorted_icons:
+        is_nsfw = getattr(grid_icon, "_nsfw", False)
+        mime = getattr(grid_icon, "mime", "")
+        url = getattr(grid_icon, "url", None)
+        author_obj = getattr(grid_icon, "author", None)
+        author_name = getattr(author_obj, "name", "Unknown")
+
+        if not is_nsfw and mime == "image/png" and url:
+            coverImage = url
+            coverImageText = f"Art by {author_name} on SteamGrid DB"
+            log("successfully retrieved icon from SGDB")
+            with open(icons_path, "a", encoding="utf-8") as icons:
+                icons.write(f"{gameName.lower()}={coverImage}||{coverImageText}\n")
+            return
+
+    # Fallback: scrape og:image for non-PNG non-NSFW icons (e.g., .ico)
+    log("no direct PNG icon on SGDB, trying to load from the website directly")
+    for grid_icon in sorted_icons:
+        is_nsfw = getattr(grid_icon, "_nsfw", False)
+        icon_id = getattr(grid_icon, "id", None)
+        author_obj = getattr(grid_icon, "author", None)
+        author_name = getattr(author_obj, "name", "Unknown")
+
+        if not is_nsfw and icon_id is not None:
+            page = makeWebRequest(f"https://www.steamgriddb.com/icon/{icon_id}")
+            if page is None:
+                return
+            if page.status_code != 200:
+                error(
+                    f"status code {page.status_code} received when trying to web scrape SGDB, ignoring"
+                )
+                return
+
+            soup = BeautifulSoup(page.content, "html.parser")
+            img = soup.find("meta", property="og:image")
+            if img and img.get("content"):
+                coverImage = img["content"]
+                coverImageText = f"Art by {author_name} on SteamGrid DB"
+                log("successfully retrieved icon from SGDB")
+                with open(icons_path, "a", encoding="utf-8") as icons:
+                    icons.write(f"{gameName.lower()}={coverImage}||{coverImageText}\n")
+                return
+
+    log("failed to fetch icon from SGDB")
+
 
 def getGameSteamID():
     global gameSteamID
+
+    if not gameName:
+        gameSteamID = 0
+        return 0
 
     if gameSteamID:
         log(f"steam app ID {gameSteamID} was already set for {gameName}")
         return gameSteamID
 
-    # fetches a list of ALL games on steam
-    r = makeWebRequest(f"https://api.steampowered.com/IStoreService/GetAppList/v1/?key={steamAPIKey}&format=json")
-    if r == "error":
-        return
-    
-    # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
-    sleep(0.2)
-    
-    if r.status_code == 403:
-        error("Forbidden, Access to the steam API has been denied, please verify your steam API key")
-        exit()
-    
-    if r.status_code != 200:
-        error(f"error code {r.status_code} met when requesting list of games in order to obtain an icon for {gameName}, ignoring")
-        return
+    target_lower = gameName.lower().strip()
+    demo_base = target_lower.replace(" demo", "").strip() if " demo" in target_lower else None
 
-    respone = r.json()
-        
-    # loops thru every game until it finds one matching your game's name
-    for i in respone["response"]["apps"]:
-        if gameName.lower() == i["name"].lower():
+    # Fast lookup via Steam Store search API (covers all Steam apps without downloading huge lists)
+    search_terms = [gameName]
+    if demo_base and demo_base != target_lower:
+        search_terms.append(demo_base)
 
-            if gameSteamID == 0:
-                log(f"steam app ID {i['appid']} found for {gameName}")
-            
-            gameSteamID = i["appid"]
-            return
-    
-    
-    # for handling game demos
-    if " demo" in gameName.lower():
-        tempGameName = copy(gameName.lower())
-        tempGameName.replace(" demo", "")
-        for i in respone["response"]["apps"]:
-            if tempGameName.lower() == i["name"].lower():
+    for term in search_terms:
+        r = makeWebRequest(
+            f"https://store.steampowered.com/api/storesearch/?term={requests.utils.quote(term)}&l=english&cc={steamStoreRegion}"
+        )
+        sleep(0.2)
+        if r is None or r.status_code != 200:
+            continue
+        data = safeJson(r, "Steam storesearch")
+        if not isinstance(data, dict):
+            continue
+        for item in data.get("items", []):
+            item_name = (item.get("name") or "").lower().strip()
+            item_id = item.get("id")
+            if not item_id:
+                continue
+            if item_name == target_lower or (demo_base and item_name == demo_base):
+                gameSteamID = int(item_id)
+                log(f"steam app ID {gameSteamID} found for {gameName}")
+                return gameSteamID
 
-                if gameSteamID == 0:
-                    log(f"steam app ID {i['appid']} found for {gameName}")
-                
-                gameSteamID = i["appid"]
-                return
-    
-    
-    
-    # if we didn't find the game at all on steam, 
+    # Fallback: paginated IStoreService/GetAppList/v1 (only for Steam games)
+    if isPlayingSteamGame and steamAPIKey and steamAPIKey != "STEAM_API_KEY":
+        last_appid = 0
+        for _ in range(5):
+            url = (
+                f"https://api.steampowered.com/IStoreService/GetAppList/v1/"
+                f"?key={steamAPIKey}&format=json&max_results=50000&last_appid={last_appid}"
+            )
+            r = makeWebRequest(url)
+            sleep(0.2)
+            if r is None:
+                break
+            if r.status_code == 403:
+                error(
+                    "Forbidden: access to the Steam API has been denied, please verify your Steam API key"
+                )
+                return 0
+            if r.status_code != 200:
+                error(
+                    f"error code {r.status_code} met when requesting list of games for {gameName}, ignoring"
+                )
+                break
+
+            payload = safeJson(r, "Steam GetAppList")
+            if not isinstance(payload, dict):
+                break
+            apps = payload.get("response", {}).get("apps", [])
+            if not apps:
+                break
+
+            for app in apps:
+                app_name = (app.get("name") or "").lower().strip()
+                if app_name == target_lower or (demo_base and app_name == demo_base):
+                    gameSteamID = int(app["appid"])
+                    log(f"steam app ID {gameSteamID} found for {gameName}")
+                    return gameSteamID
+
+            if not payload.get("response", {}).get("have_more_results"):
+                break
+            last_appid = payload.get("response", {}).get("last_appid", 0)
+            if not last_appid:
+                break
+
     log(f"could not find the steam app ID for {gameName}")
     gameSteamID = 0
+    return 0
 
 
-def getImageFromStorepage():    
+def getImageFromStorepage():
     global coverImage
     global coverImageText
-    
-    # if the steam game ID is known to be invalid, just return immediately
-    if gameSteamID == 0:
-        coverImage = None
-        coverImageText = None
+
+    if not gameSteamID:
         return
-    
-    log("getting icon from the steam store")
-    try: 
-        r = makeWebRequest(f"https://store.steampowered.com/api/appdetails?appids={gameSteamID}")
-        if r == "error":
-            return
-        
-        # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
-        sleep(0.2)
-        
-        if r.status_code != 200:
-            error(f"error code {r.status_code} met when requesting list of games in order to obtain an icon for {gameName}, ignoring")
-            coverImage = None
-            coverImageText = None
-            return
-        
-        respone = r.json()
-        
-        coverImage = respone[str(gameSteamID)]["data"]["header_image"]
-        coverImageText = f"{gameName} on Steam"
-        # do note this is NOT saved to disk, just in case someone ever adds an entry to the SGDB later on
-        
-        log(f"successfully found steam's icon for {gameName}")
 
-    except Exception as e:
-        error(f"Exception {e} raised when trying to fetch {gameName}'s icon thru steam, ignoring")
-        coverImage = None
-        coverImageText = None
-
-
-def getGameReviews():    
-    # get the review data for the steam game
-    r = makeWebRequest(f"https://store.steampowered.com/appreviews/{gameSteamID}?json=1")
-    if r == "error":
-        return
-    
-    # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
+    log("getting icon from the Steam store")
+    r = makeWebRequest(f"https://store.steampowered.com/api/appdetails?appids={gameSteamID}")
     sleep(0.2)
-    
-    if r.status_code != 200:
-        error(f"error code {r.status_code} met when requesting the review score for {gameName}, ignoring")
+    if r is None:
         return
 
-    # convert it to a dictionary
-    respone = r.json()
-    
-    # sometimes instead of returning the disered dicationary steam just decides to be quirky
-    # and it returns the dictionary `{'success': 2}` - something which isn't really useful. If this happens we try again :)
-    if respone["success"] != 1:
-        getGameReviews()
+    if r.status_code != 200:
+        error(
+            f"error code {r.status_code} met when requesting Steam store icon for {gameName}, ignoring"
+        )
         return
-    
-    response = respone["query_summary"]
-    
-    if response["total_positive"] == 0:
+
+    payload = safeJson(r, "Steam store appdetails")
+    if not isinstance(payload, dict):
         return
-    
+
+    entry = payload.get(str(gameSteamID))
+    if not isinstance(entry, dict) or not entry.get("success"):
+        log(f"Steam store returned no details for app ID {gameSteamID}")
+        return
+
+    header_image = entry.get("data", {}).get("header_image")
+    if header_image:
+        coverImage = header_image
+        coverImageText = f"{gameName} on Steam"
+        # Not saved to disk so SteamGridDB icons can be picked up later if enabled
+        log(f"successfully found Steam's icon for {gameName}")
+
+
+def getGameReviews(max_retries: int = 3):
     global gameReviewScore
     global gameReviewString
-    
-    gameReviewScore = round(
-        (response["total_positive"] / response["total_reviews"]) * 100
-        , 2)
-    gameReviewString = response["review_score_desc"]
 
-    
-# searches the steam grid DB or the official steam store to get cover images for games
+    gameReviewScore = 0
+    gameReviewString = ""
+
+    if not gameSteamID:
+        return
+
+    for attempt in range(max_retries):
+        r = makeWebRequest(f"https://store.steampowered.com/appreviews/{gameSteamID}?json=1")
+        sleep(0.2)
+        if r is None:
+            return
+
+        if r.status_code != 200:
+            error(
+                f"error code {r.status_code} met when requesting the review score for {gameName}, ignoring"
+            )
+            return
+
+        payload = safeJson(r, "Steam appreviews")
+        if not isinstance(payload, dict):
+            return
+
+        if payload.get("success") == 1:
+            summary = payload.get("query_summary") or {}
+            total_reviews = summary.get("total_reviews", 0) or 0
+            total_positive = summary.get("total_positive", 0) or 0
+            if total_reviews <= 0 or total_positive <= 0:
+                return
+
+            gameReviewScore = round((total_positive / total_reviews) * 100, 2)
+            gameReviewString = summary.get("review_score_desc", "")
+            return
+
+        if attempt < max_retries - 1:
+            sleep(0.5)
+
+    log(f"could not fetch Steam review summary for {gameName}")
+
+
 def getGameImage():
     global coverImage
     global coverImageText
-    
-    coverImage = ""
-    
-    log(f"fetching icon for {gameName}")
-    
-    # checks if there's already an existing icon saved to disk for the game 
-    with open(f'{dirname(abspath(__file__))}/data/icons.txt', 'r') as icons:
-        for i in icons:
-            # cut off the new line character
-            game = i.split("\n")
-            game = game[0].split("=")
-            if gameName.lower() == game[0]:
-                coverData = game[1].split("||")
-                coverImage = coverData[0]
-                
-                # if the script doesn't find text saved for the image, it won't set any  
-                if len(coverData) >= 2:
-                    coverImageText = coverData[1]
-                # write over it and set it to None, just in case
-                else:
-                    coverImageText = None
 
-                log(f"found icon for {gameName} in cache")
-                return
-    
+    coverImage = None
+    coverImageText = None
+
+    log(f"fetching icon for {gameName}")
+    ensureDataDir()
+    icons_path = join(DATA_DIR, "icons.txt")
+
+    try:
+        with open(icons_path, "r", encoding="utf-8") as icons:
+            for raw_line in icons:
+                line = raw_line.strip()
+                if not line or "=" not in line:
+                    continue
+                cached_name, cached_value = line.split("=", 1)
+                if gameName.lower() == cached_name.strip().lower():
+                    cover_parts = cached_value.split("||", 1)
+                    cached_url = cover_parts[0].strip()
+                    if cached_url:
+                        coverImage = cached_url
+                        coverImageText = (
+                            cover_parts[1].strip()
+                            if len(cover_parts) >= 2 and cover_parts[1].strip()
+                            else None
+                        )
+                        log(f"found icon for {gameName} in cache")
+                        return
+    except OSError as exc:
+        error(f"failed reading icon cache `{icons_path}`: {exc}")
+
     log("no image found in cache")
 
-    if gridEnabled and coverImage == "":
+    if gridEnabled and not coverImage:
         getImageFromSGDB()
 
-    if appID != defaultAppID and appID != defaultLocalAppID and coverImage == "":
+    if appID and str(appID) != str(defaultAppID) and str(appID) != str(defaultLocalAppID) and not coverImage:
         getImageFromDiscord()
-        
-    if steamStoreCoverartBackup and coverImage == "":
+
+    if steamStoreCoverartBackup and not coverImage:
         getImageFromStorepage()
 
 
 def getGamePrice():
-    r = makeWebRequest(f"https://store.steampowered.com/api/appdetails?appids={gameSteamID}&cc={steamStoreRegion}")
-    if r == "error":
-        return
-    
-    # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
+    if not gameSteamID:
+        return None
+
+    r = makeWebRequest(
+        f"https://store.steampowered.com/api/appdetails?appids={gameSteamID}&cc={steamStoreRegion}"
+    )
     sleep(0.2)
-    
+    if r is None:
+        return None
+
     if r.status_code != 200:
-        error(f"error code {r.status_code} met when requesting list of games in order to obtain an icon for {gameName}, ignoring")
-        return
-    
-    respone = r.json()
+        error(
+            f"error code {r.status_code} met when requesting price for {gameName}, ignoring"
+        )
+        return None
 
-    if respone[str(gameSteamID)]["data"]["is_free"]:
+    payload = safeJson(r, "Steam store price")
+    if not isinstance(payload, dict):
+        return None
+
+    entry = payload.get(str(gameSteamID))
+    if not isinstance(entry, dict) or not entry.get("success"):
+        log(f"No store data found for {gameSteamID}")
+        return None
+
+    app_data = entry.get("data") or {}
+    if app_data.get("is_free"):
         return "Free"
-    
-    if "price_overview" not in respone[str(gameSteamID)]["data"]:
+
+    price_overview = app_data.get("price_overview")
+    if not isinstance(price_overview, dict) or "final_formatted" not in price_overview:
         log(f"No price data found for {gameSteamID}")
-        return
+        return None
 
-    priceFormatted = respone[str(gameSteamID)]["data"]["price_overview"]["final_formatted"]
+    price_formatted = price_overview["final_formatted"]
+    discount = price_overview.get("discount_percent", 0) or 0
+    if discount > 0:
+        price_formatted = f"{price_formatted} (-{discount}%)"
 
-    if "discount_percent" in respone[str(gameSteamID)]["data"]["price_overview"]:
-        discount = respone[str(gameSteamID)]["data"]["price_overview"]["discount_percent"]
-        if discount > 0:
-            priceFormatted = f"{priceFormatted} (-{discount}%)"
-    
-    return priceFormatted
-        
-        
-# web scrapes the user's web page, sending the needed cookies along with the request
+    return price_formatted
+
+
 def getWebScrapePresence():
-    if not exists(f"{dirname(abspath(__file__))}/cookies.txt"):
-        print("cookie.txt not found, this is because `WEB_SCRAPE` is enabled in the config")
+    global isPlayingSteamGame
+    global gameName
+
+    cookies_path = join(BASE_DIR, "cookies.txt")
+    if not exists(cookies_path):
+        log("cookies.txt not found, skipping web scrape (disable WEB_SCRAPE if unused)")
         return
-    
-    cj = cookielib.MozillaCookieJar(f"{dirname(abspath(__file__))}/cookies.txt")
-    cj.load()
-    
-    # split on ',' in case of multiple userIDs
-    for i in userID.split(","):
-        URL = f"https://steamcommunity.com/profiles/{i}/"
-        
-        # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
+
+    cj = cookielib.MozillaCookieJar(cookies_path)
+    try:
+        cj.load(ignore_discard=True, ignore_expires=True)
+    except Exception as exc:
+        error(f"failed to load `{cookies_path}`: {exc}")
+        return
+
+    for uid in userIDs:
+        url = f"https://steamcommunity.com/profiles/{uid}/"
         sleep(0.2)
-        
+
         try:
-            page = requests.post(URL, cookies=cj)
-        except requests.exceptions.RetryError as e:
-            log(f"failed connecting to {URL}, perhaps steam is down for maintenance?\n    error:{e}")
+            page = requests.get(
+                url,
+                cookies=cj,
+                headers={"User-Agent": USER_AGENT},
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+        except requests.exceptions.RequestException as exc:
+            error(f"error caught while web scraping data from {url}, ignoring: {exc}")
             return
-        except Exception as e:
-            error(f"error caught while web scraping data from {URL}, ignoring\n    error:{e}")
-            return
-        
+
         if page.status_code == 403:
-            error("Forbidden, Access to Steam has been denied, please verify that your cookies are up to date")
+            error(
+                "Forbidden: access to Steam has been denied, please verify that your cookies are up to date"
+            )
+            return
+        if page.status_code != 200:
+            error(
+                f"error code {page.status_code} met when trying to fetch game through web scraping, ignoring"
+            )
+            continue
 
-        elif page.status_code != 200:
-            error(f"error code {page.status_code} met when trying to fetch game thru webscraping, ignoring")
+        soup = BeautifulSoup(page.content, "html.parser")
+        for element in soup.find_all("div", class_="profile_in_game_name"):
+            result = element.get_text(strip=True)
+            if result and "Last Online" not in result:
+                isPlayingSteamGame = False
+                gameName = result
+                return
 
-        else:
-            soup = BeautifulSoup(page.content, "html.parser")
 
-            for element in soup.find_all("div", class_="profile_in_game_name"):
-                result = element.text.strip()
-
-                # the "last online x min ago" field is the same div as the game name
-                if "Last Online" not in result:
-                    
-                    global isPlayingSteamGame
-                    global gameName
-                    
-                    isPlayingSteamGame = False
-                    gameName = result
-
-# checks what game the user is currently playing
 def getSteamPresence():
-    r = makeWebRequest(f"https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?key={steamAPIKey}&format=json&steamids={userID}")
-    
-    # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
+    """Query Steam Web API for currently played game.
+
+    Returns a tuple: (game_title, steam_app_id, active_user_id, ok).
+    If ok is False, the network/API call failed transiently and callers should
+    preserve the previous state instead of clearing Rich Presence.
+    """
+    if not userIDs:
+        return "", 0, "", False
+
+    r = makeWebRequest(
+        f"https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/"
+        f"?key={steamAPIKey}&format=json&steamids={','.join(userIDs)}"
+    )
     sleep(0.2)
-    
-    # if it errors out, just return the already asigned gamename
-    if r == "error":
-        return gameName
-    
-        
+
+    if r is None:
+        return gameName, gameSteamID, activeSteamUserID, False
+
     if r.status_code == 403:
-        error("Forbidden, Access to the steam API has been denied, please verify your steam API key")
-        exit()
+        error(
+            "Forbidden: access to the Steam API has been denied, please verify your Steam API key"
+        )
+        return gameName, gameSteamID, activeSteamUserID, False
 
     if r.status_code != 200:
         error(f"error code {r.status_code} met when trying to fetch game, ignoring")
-        return gameName
-    
-    
-    response = r.json()
-    
-    # counts how many users you're supposed to get back, and checks if you got that many back
-    if len(response["response"]["players"]) != userID.count(",") + 1:
-        error("There seems to be an incorrect account ID given, please verify that your user ID(s) are correct")
+        return gameName, gameSteamID, activeSteamUserID, False
 
+    payload = safeJson(r, "Steam GetPlayerSummaries")
+    if not isinstance(payload, dict):
+        return gameName, gameSteamID, activeSteamUserID, False
 
-    global isPlayingSteamGame
-    global gameSteamID
+    players = payload.get("response", {}).get("players")
+    if not isinstance(players, list):
+        error("unexpected response format from Steam GetPlayerSummaries")
+        return gameName, gameSteamID, activeSteamUserID, False
 
-    # sort the players based on position in the config file
-    sorted_response = []
-    for steam_id in userID.split(","):
-        for player in response["response"]["players"]:
-            if player["steamid"] == steam_id:
-                sorted_response.append(player)
-                break
+    if len(players) != len(userIDs):
+        error(
+            "There seems to be an incorrect account ID given, please verify that your user ID(s) are correct"
+        )
 
+    players_by_id = {str(p.get("steamid")): p for p in players if isinstance(p, dict)}
 
-    # loop thru every user in the response, if they're playing a game, save it
-    for i in range(0, len(sorted_response)):
-        if "gameextrainfo" in sorted_response[i]:
-            game_title = sorted_response[i]["gameextrainfo"]
+    for steam_id in userIDs:
+        player = players_by_id.get(steam_id)
+        if not player:
+            continue
+        game_title = player.get("gameextrainfo")
+        if game_title:
             if game_title != gameName:
-                log(f"found game {game_title} played by {sorted_response[i]['personaname']}")
-            isPlayingSteamGame = True
-            # Use the gameid from the API response if available
-            if "gameid" in sorted_response[i]:
-                gameSteamID = int(sorted_response[i]["gameid"])
-            return game_title
+                persona = player.get("personaname", steam_id)
+                log(f"found game {game_title} played by {persona}")
+            parsed_app_id = 0
+            raw_game_id = player.get("gameid")
+            if raw_game_id is not None:
+                try:
+                    parsed_app_id = int(raw_game_id)
+                except (ValueError, TypeError):
+                    parsed_app_id = 0
+            return game_title, parsed_app_id, steam_id, True
 
-    return ""
+    return "", 0, "", True
 
-# webscrape the "enhanced" rich presence information for your profile
-# if you're confused this uses your <id3>, it's your <id64> (which is what you put into the config file) minus 76561197960265728
-# aka <id3> = <id64> - 76561197960265728
-# why steam does this is beyond me but it's fine
-# thank you so much to `wuddih` in this post for being the reason i found out about this https://steamcommunity.com/discussions/forum/1/5940851794736009972/ lmao 
+
 def getSteamRichPresence():
-    for i in userID.split(","):
-        # userID type 3. <id3> = <id64> - 76561197960265728
-        URL = f"https://steamcommunity.com/miniprofile/{int(i) - 76561197960265728}"
+    global gameRichPresence
+
+    target_uids = [activeSteamUserID] if activeSteamUserID else userIDs
+    for uid in target_uids:
         try:
-            pageRequest = makeWebRequest(URL)
-        except requests.exceptions.RetryError as e:
-            log(f"failed connecting to {URL}, perhaps steam is down for maintenance?\n    error:{e}")
-            return
-        except Exception as e:
-            error(f"error caught while fetching enhanced RPC data from {URL}, ignoring\n    error:{e}")
-            return
-        
-        if pageRequest == "error":
-            return
-        
-        # sleep for 0.2 seconds, this is done after every steam request, to avoid getting perma banned (yes steam is scuffed)
+            id3 = int(uid) - 76561197960265728
+        except (ValueError, TypeError):
+            continue
+
+        url = f"https://steamcommunity.com/miniprofile/{id3}"
+        page_request = makeWebRequest(url)
         sleep(0.2)
-        
-        if pageRequest.status_code != 200:
-            error(f"status code {pageRequest.status_code} returned whilst trying to fetch the enhanced rich presence info for steam user ID `{i}`, ignoring function")
+
+        if page_request is None:
             return
 
-        # turn the page into proper html formating
-        soup = BeautifulSoup(pageRequest.content, "html.parser")
-        
-        global gameRichPresence       
-        
-        # double check if it's the correct game, yea i know we're basically fetching the game twice
-        # once thru here, and once thru the API... BUT OH WELL - the api is used for other things so people would still need a steam api key
-        # doesn't really change it that much, might change things around later
-        miniGameName = soup.find("span", class_="miniprofile_game_name")
-        if miniGameName != None:
-            # this usually has a length of 0 when the user is playing a non steam game 
-            if len(miniGameName.contents) != 0:
-                if gameName != miniGameName.contents[0]:
-                    # print(f"{gameName} doesn't match", soup.find("span", class_="miniprofile_game_name").contents[0])
-                    break
-        
-        
-        # find the correct entry where the rich presence is located
-        rich_presence = soup.find("span", class_="rich_presence")
-        
-        # save rich presence if it exists
-        if rich_presence != None:
-            gameRichPresence = rich_presence.contents[0]
-        
-        # set the "enhanced rich presence" information back to nothing
-        if rich_presence == None:
-            gameRichPresence = ""
-    
-    
+        if page_request.status_code != 200:
+            error(
+                f"status code {page_request.status_code} returned whilst trying to fetch "
+                f"enhanced rich presence for steam user ID `{uid}`, ignoring"
+            )
+            return
 
-# requests a list of all games recognized internally by discord, if any of the names matches
-# the detected game, save the discord game ID associated with said title to RAM, this is used to report to discord as that game 
-def getGameDiscordID(loops=0):
-    log(f"fetching the Discord game ID for {gameName}")
-    r = makeWebRequest("https://discordapp.com/api/v9/games/detectable")
-    
-    if r.status_code != 200:
-        error(f"status code {r.status_code} returned whilst trying to find the game's ID from discord")
+        soup = BeautifulSoup(page_request.content, "html.parser")
+        mini_game_name = soup.find("span", class_="miniprofile_game_name")
+        if mini_game_name is not None:
+            mini_text = mini_game_name.get_text(strip=True)
+            if mini_text and gameName and gameName != mini_text:
+                continue
 
-    response = []
-    if r == "error":
-        if loops > 3: 
-            error("failed to fetch the list of discord's game IDs")
-            
+        rich_presence_tag = soup.find("span", class_="rich_presence")
+        if rich_presence_tag is not None:
+            gameRichPresence = rich_presence_tag.get_text(strip=True)
         else:
-            getGameDiscordID(loops + 1)
-            return
-    
-    else:
-        response = r.json()
-    
-    ignoredChars = "®©™℠"
-    
-    # check if the "customGameIDs.json" file exists, if so, open it
-    if exists(f"{dirname(abspath(__file__))}/data/customGameIDs.json"):
-        with open(f"{dirname(abspath(__file__))}/data/customGameIDs.json", "r") as f:
-            # load the values of the file
-            gameIDsFile = json.load(f)
-
-            log(f"loaded {len(gameIDsFile)} custom discord game IDs from disk")
-            
-            # add the values from the file directly to the list returned by discord
-            for i in gameIDsFile:
-                response.append({
-                    "name": i,
-                    "id": gameIDsFile[i]
-                })
-            
-    global appID
-    
-    # loop thru all games
-    for i in response:
-        gameNames = []                      
-        gameNames.append(i["name"])
-        # for handling demos of games, adding it as a valid discord name because it's easier
-        gameNames.append(i["name"] + " demo")
-        
-        # make a list containing all the names of said game
-        if "aliases" in i:
-            aliases = i["aliases"]
-            for alias in aliases:
-                gameNames.append(alias)
-
-        for j in range(len(gameNames)):
-            gameNames[j] = removeChars(
-                gameNames[j].lower(),
-                ignoredChars)
-        
-        # if it's the same, we successfully found the discord game ID
-        if removeChars(gameName.lower(), ignoredChars) in gameNames:
-            log(f"found the discord game ID for {removeChars(gameName.lower(), ignoredChars)}")
-            appID = i["id"]
-            return
-
-    # if the game was fetched using the local checker, instead of thru steam
-    if isPlayingLocalGame:
-        log(f"could not find the discord game ID for {gameName}, defaulting to the secondary, local game ID")
-        appID = defaultLocalAppID
+            gameRichPresence = ""
         return
 
-    log(f"could not find the discord game ID for {gameName}, defaulting to well, the default game ID")
-    appID = defaultAppID
-    return
 
-# get game's icon straight from Discord's CDN
+def fetchDetectableApps(force_refresh: bool = False) -> list:
+    global _detectableAppsCache
+    global _detectableAppsCacheTime
+
+    now = time()
+    if (
+        not force_refresh
+        and _detectableAppsCache is not None
+        and (now - _detectableAppsCacheTime) < DETECTABLE_CACHE_TTL_SECONDS
+    ):
+        return _detectableAppsCache
+
+    for url in DISCORD_DETECTABLE_URLS:
+        r = makeWebRequest(url, retries=2, timeout=25)
+        if r is None:
+            continue
+        if r.status_code != 200:
+            error(
+                f"status code {r.status_code} returned from `{url}` whilst trying to fetch Discord's game list"
+            )
+            continue
+        data = safeJson(r, url)
+        if isinstance(data, list):
+            _detectableAppsCache = data
+            _detectableAppsCacheTime = now
+            return data
+        error(f"unexpected non-list response from `{url}`")
+
+    if _detectableAppsCache is not None:
+        log("using stale cached Discord detectable apps list")
+        return _detectableAppsCache
+
+    error("failed to fetch the list of Discord's game IDs")
+    return []
+
+
+def loadCustomGameIDs() -> list:
+    entries = []
+    custom_path = join(DATA_DIR, "customGameIDs.json")
+    if not exists(custom_path):
+        return entries
+
+    try:
+        with open(custom_path, "r", encoding="utf-8") as f:
+            custom_data = json.load(f)
+    except (json.JSONDecodeError, OSError) as exc:
+        error(f"failed to load `{custom_path}`: {exc}")
+        return entries
+
+    if not isinstance(custom_data, dict):
+        error(f"`{custom_path}` must contain a JSON object mapping game names to Discord IDs")
+        return entries
+
+    log(f"loaded {len(custom_data)} custom discord game IDs from disk")
+    for name, custom_id in custom_data.items():
+        if name and custom_id is not None:
+            entries.append({"name": str(name), "id": str(custom_id)})
+    return entries
+
+
+def getGameDiscordID():
+    """Find the Discord Application ID matching the current gameName."""
+    global appID
+
+    log(f"fetching the Discord game ID for {gameName}")
+    target = normalizeGameName(gameName)
+
+    # Check user's customGameIDs.json FIRST so manual overrides take precedence
+    custom_entries = loadCustomGameIDs()
+    detectable_entries = fetchDetectableApps()
+    all_entries = custom_entries + detectable_entries
+
+    for entry in all_entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_name = entry.get("name")
+        entry_id = entry.get("id")
+        if not raw_name or not entry_id:
+            continue
+
+        candidate_names = [raw_name, f"{raw_name} demo"]
+        aliases = entry.get("aliases")
+        if isinstance(aliases, list):
+            for alias in aliases:
+                if isinstance(alias, str) and alias:
+                    candidate_names.append(alias)
+                    candidate_names.append(f"{alias} demo")
+
+        normalized_candidates = {normalizeGameName(name) for name in candidate_names}
+        if target in normalized_candidates:
+            appID = str(entry_id)
+            log(f"found the Discord game ID ({appID}) for {target}")
+            return appID
+
+    if isPlayingLocalGame:
+        log(
+            f"could not find the Discord game ID for {gameName}, defaulting to the secondary local game ID"
+        )
+        appID = str(defaultLocalAppID)
+        return appID
+
+    log(
+        f"could not find the Discord game ID for {gameName}, defaulting to the default game ID"
+    )
+    appID = str(defaultAppID)
+    return appID
+
+
 def getImageFromDiscord():
     global coverImage
     global coverImageText
 
+    if not appID:
+        return
+
     log("getting icon from Discord")
+    r = makeWebRequest(DISCORD_APP_RPC_URL.format(app_id=appID))
+    if r is None:
+        return
 
-    try: 
-        r = makeWebRequest(f"https://discordapp.com/api/v8/applications/{appID}/rpc")
-        if r == "error":
-            return
-        
-        if r.status_code != 200:
-            error(f"status code {r.status_code} returned when requesting more info about {gameName} from Discord, ignoring")
-            coverImage = None
-            coverImageText = None
-            return
-        
-        respone = r.json()
-        
-        coverImage = f"https://cdn.discordapp.com/app-icons/{appID}/{respone['icon']}.webp"
-        coverImageText = f"{respone['name']}"
-        
-        log(f"successfully found Discord icon for {gameName}")
+    if r.status_code != 200:
+        error(
+            f"status code {r.status_code} returned when requesting info about {gameName} from Discord, ignoring"
+        )
+        return
 
-    except Exception as e:
-        error(f"Exception {e} raised when trying to fetch {gameName}'s icon from Discord, ignoring")
-        coverImage = None
-        coverImageText = None
+    payload = safeJson(r, "Discord app RPC metadata")
+    if not isinstance(payload, dict):
+        return
 
-# checks if any local games are running
+    icon_hash = payload.get("icon")
+    if not icon_hash:
+        log(f"Discord application {appID} has no icon set, skipping Discord icon")
+        return
+
+    coverImage = f"https://cdn.discordapp.com/app-icons/{appID}/{icon_hash}.webp?size=512"
+    coverImageText = gameName
+    log(f"successfully found Discord icon for {gameName}")
+
+
 def getLocalPresence():
-    config = getConfigFile()
-    # load the custom games, all lower case
-    localGames = list(map(str.lower, config["LOCAL_GAMES"]["GAMES"]))
-
-    
-    gameFound = False
-    # process = None
-    
-    try:
-        # get a list of all open applications, make a list of their creation times, and their names
-        processCreationTimes = []
-        processNames = []
-
-        for proc in psutil.process_iter():
-            try:
-                processCreationTimes.append(proc.create_time())
-                processNames.append(proc.name().lower())
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                # Continue instead of return when processes have updated since they were grabbed
-                continue
-    except:
-        return
-
-    # loop thru all games we're supposed to look for
-    for game in localGames:
-        # check if that game is running locally
-        if game in processNames:
-            # write down the process name and it's creation time
-            processCreationTime = processCreationTimes[processNames.index(game)]
-            processName = game
-        
-            if not isPlaying:
-                log(f"found {processName} running locally")
-
-            gameFound = True
-            break
-    
-    # don't continue if it didn't find a game
-    if not gameFound:
-        return
-    
     global gameName
     global startTime
     global isPlayingLocalGame
     global isPlayingSteamGame
-    
-    
-    if exists(f"{dirname(abspath(__file__))}/data/games.txt"):
-        with open(f'{dirname(abspath(__file__))}/data/games.txt', 'r+') as gamesFile:
-            for i in gamesFile:
-                # remove the new line
-                game = i.split("\n")
-                # split first and second part of the string
-                game = game[0].split("=")
-                
-                # if there's a match
-                if game[0].lower() == processName.lower():
-                    gameName = game[1]
-                    startTime = processCreationTime
-                    isPlayingLocalGame = True
-                    isPlayingSteamGame = False
-                    
+
+    configured_local_games = [str(g).lower() for g in localGames]
+    if not configured_local_games:
+        return
+
+    process_creation_times = {}
+    try:
+        for proc in psutil.process_iter(["name", "create_time"]):
+            try:
+                proc_name = proc.info.get("name")
+                proc_ctime = proc.info.get("create_time")
+                if proc_name:
+                    lower_name = proc_name.lower()
+                    if lower_name not in process_creation_times:
+                        process_creation_times[lower_name] = int(proc_ctime or time())
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception as exc:
+        error(f"failed scanning local processes: {exc}")
+        return
+
+    matched_process = None
+    matched_ctime = 0
+    for local_game in configured_local_games:
+        if local_game in process_creation_times:
+            matched_process = local_game
+            matched_ctime = process_creation_times[local_game]
+            if not isPlaying:
+                log(f"found {matched_process} running locally")
+            break
+
+    if matched_process is None:
+        return
+
+    ensureDataDir()
+    games_path = join(DATA_DIR, "games.txt")
+    display_name = None
+
+    try:
+        with open(games_path, "r", encoding="utf-8") as games_file:
+            for raw_line in games_file:
+                line = raw_line.strip()
+                if not line or "=" not in line:
+                    continue
+                proc_key, friendly_name = line.split("=", 1)
+                if proc_key.strip().lower() == matched_process:
+                    display_name = friendly_name.strip()
                     if not isPlaying:
-                        log(f"found name for {gameName} on disk")
-                        
-                    gamesFile.close()
-                    return
-            
-            # if there wasn't a local entry for the game
-            log(f"could not find a name for {processName}, adding an entry to games.txt")
-            gamesFile.write(f"{processName}={processName.title()}\n")
-            gamesFile.close()
-            
-    # if games.txt doesn't exist at all           
-    else:
-        log("games.txt does not exist, creating one")
-        with open(f'{dirname(abspath(__file__))}/data/games.txt', 'a') as gamesFile:
-            gamesFile.write(f"{processName}={processName.title()}\n")
-            gamesFile.close()
-    
-    
+                        log(f"found name for {display_name} on disk")
+                    break
+    except OSError as exc:
+        error(f"failed reading `{games_path}`: {exc}")
+
+    if not display_name:
+        display_name = matched_process.title()
+        log(f"could not find a name for {matched_process}, adding an entry to data/games.txt")
+        try:
+            with open(games_path, "a", encoding="utf-8") as games_file:
+                games_file.write(f"{matched_process}={display_name}\n")
+        except OSError as exc:
+            error(f"failed writing to `{games_path}`: {exc}")
+
     isPlayingLocalGame = True
     isPlayingSteamGame = False
-    gameName = processName.title()
-    startTime = processCreationTime
+    gameName = display_name
+    startTime = matched_ctime
 
-    
 
-def setPresenceDetails():
+def safeCloseRPC():
+    global RPC
+    global rpcConnected
+
+    if RPC is None:
+        rpcConnected = False
+        return
+
+    try:
+        if rpcConnected:
+            RPC.clear()
+    except Exception:
+        pass
+
+    try:
+        RPC.close()
+    except Exception:
+        try:
+            if getattr(RPC, "loop", None) and not RPC.loop.is_closed():
+                RPC.loop.close()
+        except Exception:
+            pass
+
+    RPC = None
+    rpcConnected = False
+
+
+def connectRPC(client_id: str) -> bool:
+    global RPC
+    global rpcConnected
+
+    safeCloseRPC()
+    try:
+        client = Presence(client_id=str(client_id))
+        client.connect()
+        RPC = client
+        rpcConnected = True
+        return True
+    except DiscordNotFound:
+        error("Discord is not running or IPC socket not found; will retry on next cycle")
+    except (InvalidPipe, PipeClosed, ConnectionTimeout, ResponseTimeout, OSError) as exc:
+        error(f"could not connect to Discord IPC ({exc}); will retry on next cycle")
+    except InvalidID:
+        error(f"Discord rejected application ID `{client_id}` as invalid")
+    except (DiscordError, ServerError, PyPresenceException) as exc:
+        error(f"Discord RPC handshake failed: {exc}")
+    except Exception as exc:
+        error(f"unexpected error connecting to Discord RPC: {exc}")
+
+    RPC = None
+    rpcConnected = False
+    return False
+
+
+def setPresenceDetails() -> bool:
     global activeRichPresence
     global startTime
-    global currentGameBlacklisted
-    
+
+    if not gameName or isGameFiltered(gameName):
+        return False
+
+    if not rpcConnected or RPC is None:
+        if not appID or not connectRPC(appID):
+            return False
+
     details = None
     state = None
     buttons = None
-    
-    # ignore game if it is in blacklist, case insensitive check
-    if gameName.casefold() in map(str.casefold, blacklist):
-        if not currentGameBlacklisted:
-            log(f"{gameName} is in blacklist, not creating RPC object.")
-            currentGameBlacklisted = True
-        return
-    
-    currentGameBlacklisted = False
 
-    # ignore game if it is not whitelisted, case insensitive check
-    if whitelist and gameName.casefold() not in map(str.casefold, whitelist):
-        log(f"{gameName} is not in whitelist, not creating RPC object.")
-        return
-    
-    # if the game ID is corresponding to "a game on steam" - set the details field to be the real game name
-    if appID == defaultAppID or appID == defaultLocalAppID:
+    # If using the generic fallback Discord app ID, display the actual game title in details
+    if str(appID) == str(defaultAppID) or str(appID) == str(defaultLocalAppID):
         details = gameName
-    
-    if activeRichPresence != gameRichPresence:
-        if gameRichPresence != "":
-            if details == None:
+
+    if gameRichPresence:
+        if details is None:
+            if activeRichPresence != gameRichPresence:
                 log(f"setting the details for {gameName} to `{gameRichPresence}`")
-                details = gameRichPresence
-            elif state == None:
+            details = gameRichPresence
+        elif state is None:
+            if activeRichPresence != gameRichPresence:
                 log(f"setting the state for {gameName} to `{gameRichPresence}`")
-                state = gameRichPresence
-        
-            
-        activeRichPresence = gameRichPresence
-    
-    if state == None and gameReviewScore != 0:
+            state = gameRichPresence
+
+    activeRichPresence = gameRichPresence
+
+    if state is None and gameReviewScore:
         state = f"{gameReviewString} - {gameReviewScore}%"
-    
-    
-    if addSteamStoreButton and gameSteamID != 0:
+
+    if addSteamStoreButton and gameSteamID:
         price = getGamePrice()
         log(f"price of {gameName} - {price}")
-        if price != None:
-            if price == "Free":
-                price = "Free"
-            label = f"{gameName} on steam - {price}"
+        if price is not None:
+            label = f"{gameName} on Steam - {price}"
             if len(label) > 32:
                 label = f"{gameName} - {price}"
             if len(label) > 32:
-                label = f"get it on steam! - {price}"
+                label = f"Get it on Steam! - {price}"
             if len(label) > 32:
-                label = f"on steam! - {price}"
+                label = f"On Steam! - {price}"
+            if len(label) > 32:
+                label = label[:32]
+            buttons = [
+                {
+                    "label": label,
+                    "url": f"https://store.steampowered.com/app/{gameSteamID}",
+                }
+            ]
 
-            buttons = [{"label": label, "url": f"https://store.steampowered.com/app/{gameSteamID}"}]
-        
-    
+    if not startTime:
+        startTime = int(time())
+
+    large_img = coverImage if coverImage else None
+    large_txt = sanitizeDiscordText(coverImageText) if large_img else None
+    small_img = customIconURL if customIconURL else None
+    small_txt = sanitizeDiscordText(customIconText) if small_img else None
+
     log("pushing presence to Discord")
-    
-    # sometimes startTime is 0 when it reaches this point, which results in a crash
-    # i do *NOT* know how or why it does this, adding these 2 lines of code seems to fix it
-    if startTime == 0:
-        startTime = round((time()))
-    
     try:
-        RPC.update(
-            details = details, state = state,
-            start = startTime,
-            large_image = coverImage, large_text = coverImageText,
-            small_image = customIconURL, small_text = customIconText,
-            buttons=buttons
+        payload = Payload.set_activity(
+            pid=os.getpid(),
+            details=sanitizeDiscordText(details),
+            state=sanitizeDiscordText(state),
+            start=int(startTime),
+            large_image=large_img,
+            large_text=large_txt,
+            small_image=small_img,
+            small_text=small_txt,
+            buttons=buttons,
+            activity=True,
         )
-        
-    except Exception as e:
-        error(f"pushing presence failed...\nError encountered: {e}")
+        display_name = sanitizeDiscordText(gameName)
+        if display_name and isinstance(payload.data.get("args", {}).get("activity"), dict):
+            payload.data["args"]["activity"]["name"] = display_name
+        RPC.update(payload_override=payload)
+        return True
+    except (PipeClosed, InvalidPipe, BrokenPipeError, ConnectionResetError, OSError) as exc:
+        error(f"Discord IPC connection lost ({exc}); will reconnect on next cycle")
+        safeCloseRPC()
+        return False
+    except Exception as exc:
+        error(f"pushing presence failed...\nError encountered: {exc}")
+        return False
+
 
 def verifyProjectVersion():
-    metaFile = getMetaFile()
-    if metaFile["structure-version"] == "0":
-        print("----------------------------------------------------------")
+    meta_file = getMetaFile()
+    version = str(meta_file.get("structure-version", ""))
+
+    if version == "0":
+        print("----------------------------------------------------------", flush=True)
         log("updating meta.json's structure-version to `1`")
-        log("importing libraries for meta update")
-        try:
-            import shutil
-        except ImportError:
-            error("import error whilst importing `shutil`, exiting")
-            exit()
-        
-        if not os.path.exists(f"{dirname(__file__)}/data"):
-            log(f"creating {dirname(__file__)}/data/")
-            os.makedirs(f"{dirname(__file__)}/data")
-        
-        expectedFiles = {
+        import shutil
+
+        os.makedirs(DATA_DIR, exist_ok=True)
+        expected_files = {
             "icons.txt": "",
             "games.txt": "",
-            "customGameIDs.json": "{}"
+            "customGameIDs.json": "{}",
         }
-        
-        for i in expectedFiles:
-            if not os.path.exists(i):
-                log(f"creating file `{i}` with content `{expectedFiles[i]}`")
-                with open(f"{dirname(__file__)}/{i}", "w") as f:
-                    f.write(expectedFiles[i])  
-        
+
+        for filename, default_content in expected_files.items():
+            src_path = join(BASE_DIR, filename)
+            dst_path = join(DATA_DIR, filename)
+            if not exists(src_path) and not exists(dst_path):
+                log(f"creating file `{filename}`")
+                with open(src_path, "w", encoding="utf-8") as f:
+                    f.write(default_content)
+
         try:
-            log(f"moving {dirname(__file__)}/icons.txt")
-            shutil.move(f"{dirname(__file__)}/icons.txt",           f"{dirname(__file__)}/data/icons.txt")
-            log(f"moving {dirname(__file__)}/games.txt")
-            shutil.move(f"{dirname(__file__)}/games.txt",           f"{dirname(__file__)}/data/games.txt")
-            log(f"moving {dirname(__file__)}/customGameIDs.json")
-            shutil.move(f"{dirname(__file__)}/customGameIDs.json",  f"{dirname(__file__)}/data/customGameIDs.json")
-            log(f"moving {dirname(__file__)}/meta.json")
-            shutil.move(f"{dirname(__file__)}/meta.json",           f"{dirname(__file__)}/data/meta.json")
-            
+            for filename in ("icons.txt", "games.txt", "customGameIDs.json", "meta.json"):
+                src_path = join(BASE_DIR, filename)
+                dst_path = join(DATA_DIR, filename)
+                if exists(src_path):
+                    if not exists(dst_path):
+                        log(f"moving {src_path}")
+                        shutil.move(src_path, dst_path)
+                    else:
+                        os.remove(src_path)
+
             writeToMetaFile(["structure-version"], "1")
-        except Exception as e:
-            error(f"error encountered whilst trying to update the config-version to version 1, exiting\nError encountered: {e}")
-            exit()
-        print("----------------------------------------------------------")
-    elif metaFile["structure-version"] == "1":
-        print("----------------------------------------------------------")
-        log("progam's current folder structure version is up to date...")
-        print("----------------------------------------------------------")
+        except Exception as exc:
+            error(
+                f"error encountered whilst trying to update the config-version to version 1, exiting\n"
+                f"Error encountered: {exc}"
+            )
+            sys.exit(1)
+        print("----------------------------------------------------------", flush=True)
+    elif version == "1":
+        ensureDataDir()
+        print("----------------------------------------------------------", flush=True)
+        log("program's current folder structure version is up to date...")
+        print("----------------------------------------------------------", flush=True)
     else:
         error("invalid structure-version found in meta.json, exiting")
-        exit()
+        sys.exit(1)
 
-# checks if the program has any updates
+
+def parseVersionTuple(tag: str):
+    parts = [int(n) for n in re.findall(r"\d+", str(tag))]
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts[:4])
+
+
 def checkForUpdate():
-    URL = f"https://api.github.com/repos/JustTemmie/steam-presence/releases/latest"
-    try:
-        r = requests.get(URL)
-    except Exception as e:
-        error(f"failed to check if a newer version is available, falling back...\nfull error: {e}")
+    url = "https://api.github.com/repos/JustTemmie/steam-presence/releases/latest"
+    r = makeWebRequest(url, retries=1, timeout=10)
+    if r is None:
         return
-    
+
     if r.status_code != 200:
-        error(f"status code {r.status_code} recieved when trying to find latest version of steam presence, ignoring")
+        error(
+            f"status code {r.status_code} received when trying to find latest version of steam-presence, ignoring"
+        )
         return
 
-    # the newest current release tag name
-    newestVersion = r.json()["tag_name"]
-    
-    # make the version numbers easier to parse
-    parsableCurrentVersion = currentVersion.replace("v", "") # the `currentVersion` variable is set in the main() function so i'm less likely to forget, lol
-    parsableNewestVersion = newestVersion.replace("v", "")
-    
-    parsableCurrentVersion = parsableCurrentVersion.split(".")
-    parsableNewestVersion = parsableNewestVersion.split(".")
-    
-    
-    # make sure both ot the version lists have 4 entries so that the zip() function below works properly
-    for i in [parsableNewestVersion, parsableCurrentVersion]:
-        while len(i) < 4:
-            i.append(0)
-    
-    # loop thru both of the version lists,
-    for new, old in zip(parsableNewestVersion, parsableCurrentVersion):
-        if int(new) > int(old):
-            print("----------------------------------------------------------")
-            print("there's a newer update available!")
-            print(f"if you wish to upload from `{currentVersion}` to `{newestVersion}` simply run `git pull` from the terminal/cmd in the same folder as main.py")
-            print(f"commits made in this time frame: https://github.com/JustTemmie/steam-presence/compare/{currentVersion}...{newestVersion}")
-            print("----------------------------------------------------------")
-            # untested, but it should work
-            if int(parsableNewestVersion[0]) == 2:
-                print("DO NOTE, UPDATING TO VERSION 2 OF STEAM PRESENCE WILL REQUIRE YOU TO COMPLETELY REDO YOUR CONFIG FILE")
-                print("----------------------------------------------------------")
-            return
-        # if the current version is newer than the "newest one", just return to make sure it doesn't falsly report anything
-        # this shouldn't ever come up for most people - but it's probably a good idea to include this if statement; just in case 
-        if int(old) > int(new):
-            return
+    payload = safeJson(r, "GitHub latest release")
+    if not isinstance(payload, dict) or "tag_name" not in payload:
+        return
 
-def main():
-    global currentVersion
-    # this always has to match the newest release tag
-    currentVersion = "v1.12.4"
-    
-    # check if there's any updates for the program
-    checkForUpdate()
-    # does various things, such as verifying that certain files are in certain locations
-    # well it does 1 thing at the time of writing, but i'll probably forget to update this comment when i add more lol 
-    verifyProjectVersion()
-    
+    newest_version = payload["tag_name"]
+    if parseVersionTuple(newest_version) > parseVersionTuple(currentVersion):
+        print("----------------------------------------------------------", flush=True)
+        print("there's a newer update available!", flush=True)
+        print(
+            f"if you wish to update from `{currentVersion}` to `{newest_version}` simply run "
+            f"`git pull` from the terminal/cmd in the same folder as main.py",
+            flush=True,
+        )
+        print(
+            f"commits made in this time frame: "
+            f"https://github.com/JustTemmie/steam-presence/compare/{currentVersion}...{newest_version}",
+            flush=True,
+        )
+        print("----------------------------------------------------------", flush=True)
+        if parseVersionTuple(newest_version)[0] == 2:
+            print(
+                "DO NOTE, UPDATING TO VERSION 2 OF STEAM PRESENCE WILL REQUIRE YOU TO COMPLETELY REDO YOUR CONFIG FILE",
+                flush=True,
+            )
+            print("----------------------------------------------------------", flush=True)
+
+
+def applyConfig(config: dict):
     global userID
+    global userIDs
     global steamAPIKey
-    global localGames
     global defaultAppID
     global defaultLocalAppID
+    global localGames
     global blacklist
     global whitelist
-    global currentGameBlacklisted
-    currentGameBlacklisted = False
-    
-    global appID
-    global startTime
+    global steamStoreCoverartBackup
+    global gridEnabled
+    global sgdb
+    global _sgdbApiKey
+    global customIconURL
+    global customIconText
+    global addSteamStoreButton
+    global steamStoreRegion
+
+    steamAPIKey = str(config["STEAM_API_KEY"])
+    defaultAppID = str(config["DISCORD_APPLICATION_ID"])
+    defaultLocalAppID = str(config["LOCAL_GAMES"]["LOCAL_DISCORD_APPLICATION_ID"])
+    localGames = list(config["LOCAL_GAMES"]["GAMES"])
+    blacklist = list(config["BLACKLIST"])
+    whitelist = list(config["WHITELIST"])
+
+    steamStoreCoverartBackup = bool(config["COVER_ART"]["USE_STEAM_STORE_FALLBACK"])
+    gridEnabled = bool(config["COVER_ART"]["STEAM_GRID_DB"]["ENABLED"])
+    grid_key = config["COVER_ART"]["STEAM_GRID_DB"]["STEAM_GRID_API_KEY"]
+
+    if gridEnabled:
+        if sgdb is None or _sgdbApiKey != grid_key:
+            log("initializing the SteamGrid database...")
+            try:
+                sgdb = SteamGridDB(grid_key)
+                _sgdbApiKey = grid_key
+            except Exception as exc:
+                error(f"failed to initialize SteamGridDB: {exc}")
+                sgdb = None
+                gridEnabled = False
+    else:
+        sgdb = None
+        _sgdbApiKey = None
+
+    if config["CUSTOM_ICON"]["ENABLED"]:
+        customIconURL = config["CUSTOM_ICON"]["URL"] or None
+        customIconText = config["CUSTOM_ICON"]["TEXT"] or None
+    else:
+        customIconURL = None
+        customIconText = None
+
+    addSteamStoreButton = bool(config["ADD_STEAM_STORE_BUTTON"])
+    steamStoreRegion = str(config.get("STEAM_STORE_REGION", "us"))
+
+    userIDs = parseUserIDs(config["USER_IDS"])
+    userID = ",".join(userIDs)
+
+
+def _handleShutdownSignal(signum, _frame):
+    global _shutdownRequested
+    log(f"received signal {signum}, shutting down gracefully...")
+    _shutdownRequested = True
+
+
+def _interruptibleSleep(seconds: float):
+    end = time() + seconds
+    while not _shutdownRequested and time() < end:
+        sleep(min(1.0, max(0.0, end - time())))
+
+
+def main():
     global gameName
-    global gameRichPresence
-    global activeRichPresence
     global gameSteamID
+    global activeSteamUserID
     global gameReviewScore
     global gameReviewString
+    global gameRichPresence
+    global activeRichPresence
+    global startTime
     global isPlaying
     global isPlayingLocalGame
     global isPlayingSteamGame
-    
     global coverImage
     global coverImageText
-    
-    global RPC
-    global sgdb
-    
-    global gridEnabled
-    global steamStoreCoverartBackup
-    global customIconURL
-    global customIconText
-    
-    global addSteamStoreButton
-    global steamStoreRegion
-    
-    
+    global appID
+    global currentGameBlacklisted
+
+    signal.signal(signal.SIGTERM, _handleShutdownSignal)
+    signal.signal(signal.SIGINT, _handleShutdownSignal)
+
+    checkForUpdate()
+    verifyProjectVersion()
+
     log("loading config file")
     config = getConfigFile()
-    
-    steamAPIKey = config["STEAM_API_KEY"]
-    defaultAppID = config["DISCORD_APPLICATION_ID"]
-    defaultLocalAppID = config["LOCAL_GAMES"]["LOCAL_DISCORD_APPLICATION_ID"]
-    doLocalGames = config["LOCAL_GAMES"]["ENABLED"]
-    localGames = config["LOCAL_GAMES"]["GAMES"]
-    blacklist = config["BLACKLIST"]
-    whitelist = config["WHITELIST"]
-    
-    steamStoreCoverartBackup = config["COVER_ART"]["USE_STEAM_STORE_FALLBACK"]
-    gridEnabled = config["COVER_ART"]["STEAM_GRID_DB"]["ENABLED"]
-    gridKey = config["COVER_ART"]["STEAM_GRID_DB"]["STEAM_GRID_API_KEY"]
-    
-    doCustomIcon = config["CUSTOM_ICON"]["ENABLED"]
-    
-    doWebScraping = config["WEB_SCRAPE"]
-    
-    doCustomGame = config["GAME_OVERWRITE"]["ENABLED"]
-    customGameName = config["GAME_OVERWRITE"]["NAME"]
-    customGameStartOffset = config["GAME_OVERWRITE"]["SECONDS_SINCE_START"]
-    
-    doSteamRichPresence = config["FETCH_STEAM_RICH_PRESENCE"]
-    fetchSteamReviews = config["FETCH_STEAM_REVIEWS"]
-    addSteamStoreButton = config["ADD_STEAM_STORE_BUTTON"]
-    steamStoreRegion = config["STEAM_STORE_REGION"]
-    
-    # load these later on
-    customIconURL = None
-    customIconText = None
-    
-    
-    # loads the steam user id
-    userID = ""
-    if type(config["USER_IDS"]) == str:
-        userID = config["USER_IDS"]
-    elif type(config["USER_IDS"]) == list:
-        for i in config["USER_IDS"]:
-            userID += f"{i},"
-        # remove the last comma
-        userID = userID[:-1]
-    else:
-        error(
-            "type error whilst reading the USER_IDS field, please make sure the formating is correct\n",
-            "it should be something like `\"USER_IDS\": \"76561198845672697\",`",
-        )
-    
-    # declare variables
+    applyConfig(config)
+
     isPlaying = False
     isPlayingLocalGame = False
     isPlayingSteamGame = False
@@ -1117,153 +1455,173 @@ def main():
     coverImage = None
     coverImageText = None
     gameSteamID = 0
+    activeSteamUserID = ""
     gameReviewScore = 0
     gameReviewString = ""
     gameName = ""
     previousGameName = ""
     gameRichPresence = ""
-    # the rich presence text that's actually in the current discord presence, set to beaver cause it can't start empty
-    activeRichPresence = "beaver"
+    activeRichPresence = None
+    currentGameBlacklisted = False
 
-
-    if doCustomIcon:
-        log("loading custom icon")
-        customIconURL = config["CUSTOM_ICON"]["URL"]
-        customIconText = config["CUSTOM_ICON"]["TEXT"]
-
-    # initialize the steam grid database object
-    if gridEnabled:
-        log("intializing the SteamGrid database...")
-        sgdb = SteamGridDB(gridKey)
-
-    # everything ready! 
     log("everything is ready!")
-    print("----------------------------------------------------------")
-    
-    while True:
-        # these values are taken from the config file every cycle, so the user can change these whilst the script is running
-        config = getConfigFile()
-        
-        steamAPIKey = config["STEAM_API_KEY"]
-        defaultAppID = config["DISCORD_APPLICATION_ID"]
-        defaultLocalAppID = config["LOCAL_GAMES"]["LOCAL_DISCORD_APPLICATION_ID"]
-        doLocalGames = config["LOCAL_GAMES"]["ENABLED"]
-        localGames = config["LOCAL_GAMES"]["GAMES"]
-        blacklist = config["BLACKLIST"]
-        whitelist = config["WHITELIST"]
-        
-        steamStoreCoverartBackup = config["COVER_ART"]["USE_STEAM_STORE_FALLBACK"]
-        gridEnabled = config["COVER_ART"]["STEAM_GRID_DB"]["ENABLED"]
-        gridKey = config["COVER_ART"]["STEAM_GRID_DB"]["STEAM_GRID_API_KEY"]
-        
-        doCustomIcon = config["CUSTOM_ICON"]["ENABLED"]
-        
-        doWebScraping = config["WEB_SCRAPE"]
-        
-        doCustomGame = config["GAME_OVERWRITE"]["ENABLED"]
-        customGameName = config["GAME_OVERWRITE"]["NAME"]
-        customGameStartOffset = config["GAME_OVERWRITE"]["SECONDS_SINCE_START"]
+    print("----------------------------------------------------------", flush=True)
 
+    try:
+        while not _shutdownRequested:
+            try:
+                config = getConfigFile()
+                applyConfig(config)
 
-        # set the custom game
-        if doCustomGame:
-            gameName = customGameName
-        
-        else:
-            gameName = getSteamPresence()
-            
-            if gameName == "" and doLocalGames:
-                getLocalPresence()
-            
-            if gameName == "" and doWebScraping:
-                getWebScrapePresence()
-        
-            if doSteamRichPresence and isPlayingSteamGame:
-                getSteamRichPresence()        
-            
-            
-        # if the game has changed
-        if previousGameName != gameName:
-            # try finding the game on steam, and saving it's ID to `gameSteamID` 
-            getGameSteamID()
-            
-            # fetch the steam reviews if enabled
-            if fetchSteamReviews:
-                if gameName != "" and gameSteamID != 0:
-                    getGameReviews()
+                do_local_games = bool(config["LOCAL_GAMES"]["ENABLED"])
+                do_web_scraping = bool(config["WEB_SCRAPE"])
+                do_custom_game = bool(config["GAME_OVERWRITE"]["ENABLED"])
+                custom_game_name = str(config["GAME_OVERWRITE"]["NAME"])
+                custom_game_start_offset = config["GAME_OVERWRITE"]["SECONDS_SINCE_START"] or 0
+                do_steam_rich_presence = bool(config["FETCH_STEAM_RICH_PRESENCE"])
+                fetch_steam_reviews = bool(config["FETCH_STEAM_REVIEWS"])
+
+                # Detect current game
+                detected_game_name = ""
+                detected_steam_id = 0
+                detected_user_id = ""
+                detected_is_steam = False
+                detected_is_local = False
+
+                if do_custom_game:
+                    detected_game_name = custom_game_name
                 else:
+                    steam_title, steam_id, steam_uid, steam_ok = getSteamPresence()
+                    if not steam_ok:
+                        # Transient Steam API error: keep current state until next cycle
+                        _interruptibleSleep(30 * max(1, len(userIDs)))
+                        continue
+
+                    if steam_title:
+                        detected_game_name = steam_title
+                        detected_steam_id = steam_id
+                        detected_user_id = steam_uid
+                        detected_is_steam = True
+                    else:
+                        gameName = ""
+                        isPlayingSteamGame = False
+                        isPlayingLocalGame = False
+                        if do_local_games:
+                            getLocalPresence()
+                            if gameName:
+                                detected_game_name = gameName
+                                detected_is_local = True
+                        if not detected_game_name and do_web_scraping:
+                            getWebScrapePresence()
+                            if gameName:
+                                detected_game_name = gameName
+
+                gameName = detected_game_name
+                isPlayingSteamGame = detected_is_steam
+                isPlayingLocalGame = detected_is_local
+                activeSteamUserID = detected_user_id
+
+                if isPlayingSteamGame:
+                    gameSteamID = detected_steam_id
+                elif previousGameName != gameName:
+                    gameSteamID = 0
+
+                if do_steam_rich_presence and isPlayingSteamGame and gameName:
+                    getSteamRichPresence()
+                elif previousGameName != gameName:
+                    gameRichPresence = ""
+
+                # Re-evaluate if a previously filtered game was un-blacklisted/whitelisted at runtime
+                if previousGameName == gameName and gameName:
+                    if isGameFiltered(gameName):
+                        if isPlaying or rpcConnected:
+                            log(f"closing previous rich presence object, {gameName} is now filtered")
+                            safeCloseRPC()
+                            print("----------------------------------------------------------", flush=True)
+                        isPlaying = False
+                    elif not isPlaying:
+                        previousGameName = ""
+
+                # Handle game change (started, switched, or stopped)
+                if previousGameName != gameName:
                     gameReviewScore = 0
-                
-            # if the game has been closed
-            if gameName == "":
-                # only close once
-                if isPlaying:
-                    log(f"closing previous rich presence object, no longer playing {previousGameName}")
-                    print("----------------------------------------------------------")
-                    RPC.clear()
-                    RPC.close()
-                    
-                    # set previous game name to "", this is used to check if the game has changed
-                    # if we don't use this and the user opens a game, closes it, and then relaunches it - the script won't detect that
-                    previousGameName = ""
-                    startTime = 0
-                    isPlaying = False
-            
-            # if the game has changed or a new game has been opened
-            else:
-                # save the time as the time we started playing
-                # if we're playing a localgame the time has already been set
-                if not isPlayingLocalGame:
-                    startTime = round(time())
-                
-                if doCustomGame:
-                    log(f"using custom game '{customGameName}'")
-                    # set the start time to the custom game start time
-                    if customGameStartOffset != 0:
-                        startTime = round(time() - customGameStartOffset)
-    
-                log(f"game changed, updating to '{gameName}'")
+                    gameReviewString = ""
+                    activeRichPresence = None
+                    currentGameBlacklisted = False
 
-                # fetch the new app ID
-                getGameDiscordID()
-                
-                # get cover image
-                getGameImage()
-                
-                # checks to make sure the old RPC has been closed
-                if isPlaying:
-                    log(f"RPC for {previousGameName} still open, closing it")
-                    RPC.clear()
-                    RPC.close()
-                    
-                # redefine and reconnect to the RPC object
-                log(f"creating new rich presence object for {gameName}")
-                RPC = Presence(client_id=appID)
-                RPC.connect()
+                    if not gameName:
+                        if isPlaying or rpcConnected:
+                            log(
+                                f"closing previous rich presence object, no longer playing {previousGameName}"
+                            )
+                            safeCloseRPC()
+                            print("----------------------------------------------------------", flush=True)
+                        previousGameName = ""
+                        startTime = 0
+                        gameSteamID = 0
+                        gameRichPresence = ""
+                        coverImage = None
+                        coverImageText = None
+                        appID = ""
+                        isPlaying = False
+                    else:
+                        if isGameFiltered(gameName):
+                            if isPlaying or rpcConnected:
+                                log(
+                                    f"closing previous rich presence object, {gameName} is filtered"
+                                )
+                                safeCloseRPC()
+                            isPlaying = False
+                            previousGameName = gameName
+                            print("----------------------------------------------------------", flush=True)
+                        else:
+                            getGameSteamID()
+                            if fetch_steam_reviews and gameSteamID:
+                                getGameReviews()
 
-                # push info to RPC
-                setPresenceDetails()
-                
-                isPlaying = True
-                previousGameName = gameName
-                
-                print("----------------------------------------------------------")
-        
-        if activeRichPresence != gameRichPresence and isPlaying and not currentGameBlacklisted:
-            setPresenceDetails()
-            print("----------------------------------------------------------")
+                            if not isPlayingLocalGame:
+                                startTime = int(time())
+                            if do_custom_game:
+                                log(f"using custom game '{custom_game_name}'")
+                                if custom_game_start_offset:
+                                    startTime = int(time() - custom_game_start_offset)
 
-        # sleep for a 30 seconds for every user we query, to avoid getting banned from the steam API
-        sleep(30 * (userID.count(",") + 1))
+                            log(f"game changed, updating to '{gameName}'")
+
+                            getGameDiscordID()
+                            getGameImage()
+
+                            if isPlaying or rpcConnected:
+                                log(f"RPC for {previousGameName} still open, closing it")
+                                safeCloseRPC()
+
+                            log(f"creating new rich presence object for {gameName}")
+                            if connectRPC(appID):
+                                setPresenceDetails()
+
+                            isPlaying = True
+                            previousGameName = gameName
+                            print("----------------------------------------------------------", flush=True)
+
+                # Retry Discord connection if Discord was unavailable or restarted mid-game
+                elif isPlaying and gameName and not isGameFiltered(gameName):
+                    if not rpcConnected:
+                        log(f"reconnecting rich presence for {gameName}")
+                        if connectRPC(appID):
+                            setPresenceDetails()
+                            print("----------------------------------------------------------", flush=True)
+                    elif activeRichPresence != gameRichPresence:
+                        setPresenceDetails()
+                        print("----------------------------------------------------------", flush=True)
+
+            except Exception as exc:
+                error(f"unexpected error in main loop: {exc}\n{traceback.format_exc()}")
+
+            _interruptibleSleep(30 * max(1, len(userIDs)))
+    finally:
+        safeCloseRPC()
+        log("steam-presence stopped cleanly")
 
 
 if __name__ == "__main__":
     main()
-#    try:
-#        pass
-#    except Exception as e:
-#        error(f"{e}\nautomatically restarting script in 60 seconds\n")
-#        sleep(60)
-#        python = sys.executable
-#        log("restarting...")
-#        os.execl(python, python, *sys.argv)

@@ -18,16 +18,23 @@ if [ ! -f "config.json" ]; then
    exit 1
 fi
 
-# Create necessary files if they don't exist
-for file in games.txt icons.txt customGameIDs.json; do
-  if [ ! -e "$(pwd)/$file" ]; then
-    echo "creating $file"
-    [ "$file" == "customGameIDs.json" ] && echo "{}" > "$(pwd)/$file" || touch "$(pwd)/$file"
+# Create necessary files inside data/ if they don't exist
+mkdir -p "$(pwd)/data"
+for file in games.txt icons.txt customGameIDs.json meta.json; do
+  if [ ! -e "$(pwd)/data/$file" ]; then
+    echo "creating data/$file"
+    if [ "$file" == "customGameIDs.json" ]; then
+      echo "{}" > "$(pwd)/data/$file"
+    elif [ "$file" == "meta.json" ]; then
+      echo '{"structure-version": "1"}' > "$(pwd)/data/$file"
+    else
+      touch "$(pwd)/data/$file"
+    fi
   fi
 done
 
 echo "Setting up virtual environment"
-mkdir venv
+mkdir -p venv
 cd venv
 python3 -m venv .
 ./bin/python -m pip install --upgrade pip wheel
@@ -62,7 +69,7 @@ fi
 if [[ "$OSTYPE" == "linux-gnu"* || "$OSTYPE" == "linux" ]]; then
   echo "Setting up service file for Linux"
   mkdir -p "$HOME/.config/systemd/user"
-  sed -e "s~steam-presence/bin/python~steam-presence/venv/bin/python~g" -e "s~/home/deck/steam-presence~$PWD~g" "$PWD/steam-presence.service" > $HOME/.config/systemd/user/steam-presence.service
+  sed -e "s~steam-presence/bin/python~steam-presence/venv/bin/python~g" -e "s~/home/deck/steam-presence~$PWD~g" "$PWD/steam-presence.service" > "$HOME/.config/systemd/user/steam-presence.service"
   echo "Starting service"
   systemctl --user daemon-reload
   systemctl --user --now enable "steam-presence.service"
