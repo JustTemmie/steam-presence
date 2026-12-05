@@ -252,6 +252,32 @@ class TestSteamPresence(unittest.TestCase):
         self.assertTrue(sp.parseVersionTuple("v1.13.0") > sp.parseVersionTuple("v1.12.4"))
         self.assertEqual(sp.parseVersionTuple("v2.0.0-beta1"), (2, 0, 0, 1))
 
+    def test_safe_close_rpc_clears_drains_and_closes_loop(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        loop = asyncio.new_event_loop()
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        writer.wait_closed = AsyncMock()
+        client = MagicMock()
+        client.client_id = "1402418374851432561"
+        client.sock_writer = writer
+        client.loop = loop
+
+        sp.RPC = client
+        sp.rpcConnected = True
+        sp.safeCloseRPC()
+
+        client.clear.assert_called_once()
+        client.send_data.assert_called_once_with(2, {"v": 1, "client_id": "1402418374851432561"})
+        writer.drain.assert_awaited_once()
+        writer.close.assert_called_once()
+        writer.wait_closed.assert_awaited_once()
+        self.assertTrue(loop.is_closed())
+        self.assertIsNone(sp.RPC)
+        self.assertFalse(sp.rpcConnected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

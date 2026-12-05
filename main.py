@@ -1,4 +1,5 @@
 # Creating rich presences for Discord from Steam and local games
+import asyncio
 from datetime import datetime
 import http.cookiejar as cookielib
 import json
@@ -97,6 +98,7 @@ DEFAULT_SETTINGS = {
     "FETCH_STEAM_REVIEWS": False,
     "ADD_STEAM_STORE_BUTTON": False,
     "STEAM_STORE_REGION": "us",
+    "POLL_INTERVAL": 15,
     "WEB_SCRAPE": False,
     "COVER_ART": {
         "STEAM_GRID_DB": {
@@ -185,6 +187,7 @@ customIconText = None
 
 addSteamStoreButton = False
 steamStoreRegion = "us"
+pollIntervalSeconds = 15
 
 
 def log(message):
@@ -1115,23 +1118,56 @@ def safeCloseRPC():
         rpcConnected = False
         return
 
-    try:
-        if rpcConnected:
-            RPC.clear()
-    except Exception:
-        pass
+    client = RPC
+    was_connected = rpcConnected
+    RPC = None
+    rpcConnected = False
 
-    try:
-        RPC.close()
-    except Exception:
+    if was_connected:
         try:
-            if getattr(RPC, "loop", None) and not RPC.loop.is_closed():
-                RPC.loop.close()
+            client.clear()
+        except Exception as exc:
+            error(f"failed to clear Discord presence cleanly: {exc}")
+
+        try:
+            client.send_data(2, {"v": 1, "client_id": client.client_id})
         except Exception:
             pass
 
-    RPC = None
-    rpcConnected = False
+    writer = getattr(client, "sock_writer", None)
+    loop = getattr(client, "loop", None)
+
+    async def _flush_and_close_writer():
+        if writer is None:
+            return
+        try:
+            await asyncio.wait_for(writer.drain(), timeout=2.0)
+        except Exception:
+            pass
+        try:
+            writer.close()
+            await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+        except Exception:
+            pass
+
+    if loop is not None and not loop.is_closed():
+        try:
+            loop.run_until_complete(_flush_and_close_writer())
+        except Exception:
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+        try:
+            loop.close()
+        except Exception:
+            pass
+    elif writer is not None:
+        try:
+            writer.close()
+        except Exception:
+            pass
 
 
 def connectRPC(client_id: str) -> bool:
@@ -1139,9 +1175,14 @@ def connectRPC(client_id: str) -> bool:
     global rpcConnected
 
     safeCloseRPC()
+    client = None
+    init_loop = None
     try:
         client = Presence(client_id=str(client_id))
+        init_loop = getattr(client, "loop", None)
         client.connect()
+        if init_loop is not None and init_loop is not getattr(client, "loop", None) and not init_loop.is_closed():
+            init_loop.close()
         RPC = client
         rpcConnected = True
         return True
@@ -1155,6 +1196,13 @@ def connectRPC(client_id: str) -> bool:
         error(f"Discord RPC handshake failed: {exc}")
     except Exception as exc:
         error(f"unexpected error connecting to Discord RPC: {exc}")
+
+    for loop_obj in (init_loop, getattr(client, "loop", None)):
+        if loop_obj is not None and not loop_obj.is_closed():
+            try:
+                loop_obj.close()
+            except Exception:
+                pass
 
     RPC = None
     rpcConnected = False
@@ -1361,6 +1409,7 @@ def applyConfig(config: dict):
     global customIconText
     global addSteamStoreButton
     global steamStoreRegion
+    global pollIntervalSeconds
 
     steamAPIKey = str(config["STEAM_API_KEY"])
     defaultAppID = str(config["DISCORD_APPLICATION_ID"])
@@ -1396,6 +1445,10 @@ def applyConfig(config: dict):
 
     addSteamStoreButton = bool(config["ADD_STEAM_STORE_BUTTON"])
     steamStoreRegion = str(config.get("STEAM_STORE_REGION", "us"))
+    try:
+        pollIntervalSeconds = max(15, int(config.get("POLL_INTERVAL", 15)))
+    except (ValueError, TypeError):
+        pollIntervalSeconds = 15
 
     userIDs = parseUserIDs(config["USER_IDS"])
     userID = ",".join(userIDs)
@@ -1486,7 +1539,7 @@ def main():
                     steam_title, steam_id, steam_uid, steam_ok = getSteamPresence()
                     if not steam_ok:
                         # Transient Steam API error: keep current state until next cycle
-                        _interruptibleSleep(30 * max(1, len(userIDs)))
+                        _interruptibleSleep(pollIntervalSeconds * max(1, len(userIDs)))
                         continue
 
                     if steam_title:
@@ -1609,7 +1662,7 @@ def main():
             except Exception as exc:
                 error(f"unexpected error in main loop: {exc}\n{traceback.format_exc()}")
 
-            _interruptibleSleep(30 * max(1, len(userIDs)))
+            _interruptibleSleep(pollIntervalSeconds * max(1, len(userIDs)))
     finally:
         safeCloseRPC()
         log("steam-presence stopped cleanly")
