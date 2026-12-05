@@ -14,7 +14,6 @@ try:
     from bs4 import BeautifulSoup
     import psutil
     from pypresence import Presence
-    from pypresence.payloads import Payload
     from pypresence.exceptions import (
         ConnectionTimeout,
         DiscordError,
@@ -51,7 +50,6 @@ except ImportError:
             from bs4 import BeautifulSoup
             import psutil
             from pypresence import Presence
-            from pypresence.payloads import Payload
             from pypresence.exceptions import (
                 ConnectionTimeout,
                 DiscordError,
@@ -1227,8 +1225,7 @@ def setPresenceDetails() -> bool:
 
     log("pushing presence to Discord")
     try:
-        payload = Payload.set_activity(
-            pid=os.getpid(),
+        RPC.update(
             details=sanitizeDiscordText(details),
             state=sanitizeDiscordText(state),
             start=int(startTime),
@@ -1237,12 +1234,7 @@ def setPresenceDetails() -> bool:
             small_image=small_img,
             small_text=small_txt,
             buttons=buttons,
-            activity=True,
         )
-        display_name = sanitizeDiscordText(gameName)
-        if display_name and isinstance(payload.data.get("args", {}).get("activity"), dict):
-            payload.data["args"]["activity"]["name"] = display_name
-        RPC.update(payload_override=payload)
         return True
     except (PipeClosed, InvalidPipe, BrokenPipeError, ConnectionResetError, OSError) as exc:
         error(f"Discord IPC connection lost ({exc}); will reconnect on next cycle")

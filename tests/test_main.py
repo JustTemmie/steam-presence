@@ -225,7 +225,7 @@ class TestSteamPresence(unittest.TestCase):
             self.assertFalse(sp.connectRPC(sp.appID))
             self.assertFalse(sp.rpcConnected)
 
-    def test_presence_uses_exact_game_name_not_discord_rpc_name(self):
+    def test_presence_uses_standard_rpc_update_and_game_name_large_text(self):
         sp.gameName = "Black Desert"
         sp.appID = "1402418374851432561"
         sp.rpcConnected = True
@@ -244,10 +244,9 @@ class TestSteamPresence(unittest.TestCase):
         self.assertEqual(sp.coverImageText, "Black Desert")
 
         self.assertTrue(sp.setPresenceDetails())
-        payload = mock_rpc.update.call_args.kwargs["payload_override"]
-        activity = payload.data["args"]["activity"]
-        self.assertEqual(activity["name"], "Black Desert")
-        self.assertEqual(activity["assets"]["large_text"], "Black Desert")
+        kwargs = mock_rpc.update.call_args.kwargs
+        self.assertNotIn("payload_override", kwargs)
+        self.assertEqual(kwargs["large_text"], "Black Desert")
 
     def test_version_tuple_parsing(self):
         self.assertTrue(sp.parseVersionTuple("v1.13.0") > sp.parseVersionTuple("v1.12.4"))
