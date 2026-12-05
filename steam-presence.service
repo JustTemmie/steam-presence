@@ -101,6 +101,7 @@
 # This is just basic information about what steam-presence is.
 Description=Discord rich presence from Steam on Linux
 Documentation=https://github.com/JustTemmie/steam-presence
+After=network-online.target
 
 [Service]
 # CHANGEME: This is the full command that is run to launch steam-presence.
@@ -110,6 +111,10 @@ ExecStart=/home/deck/steam-presence/bin/python -u /home/deck/steam-presence/main
 # This tells Systemd that steam-presence is a simple service:
 # When launched, the Python process stays running until the service exits.
 Type=simple
+
+# Automatically restart the service if it exits unexpectedly.
+Restart=on-failure
+RestartSec=15
 
 # This tells the OS to treat steam-presence as a lowest-priority program.
 Nice=19

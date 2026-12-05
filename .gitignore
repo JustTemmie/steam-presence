@@ -1,5 +1,9 @@
 # custom
 config.json
+customGameIDs.json
+games.txt
+icons.txt
+meta.json
 steam-cookies.txt
 cookies.txt
 Development/
