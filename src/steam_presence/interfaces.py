@@ -6,7 +6,6 @@ class Platforms(Enum):
     UNKNOWN = "unknown" # used as fallback
     EPIC_GAMES_STORE = "epic_games_store"
     JELLYFIN = "jellyfin"
-    LAST_FM = "last_fm"
     LOCAL = "local"
     MPD = "mpd"
     STEAM = "steam"
@@ -101,18 +100,6 @@ class MpdFetchPayload:
 
     music_brainz_cover_art: Optional[str] = None
     mutagen_cover_art: Optional[str] = None
-
-# ID: "last_fm"
-@dataclass
-class LastFmFetchPayload:
-    username: Optional[str] = None
-
-    album_art: Optional[str] = None
-    artist_name: Optional[str] = None
-    album_name: Optional[str] = None
-    track_name: Optional[str] = None
-    track_url: Optional[str] = None
-    streamable: Optional[str] = None
 
 # ID: "steam"
 @dataclass

@@ -1,5 +1,5 @@
 {
-  description = "steam-presence — Discord Rich Presence for Steam, Last.fm, Jellyfin, MPD and local games";
+  description = "steam-presence - Discord Rich Presence for Steam, Jellyfin, MPD and local games";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -73,7 +73,7 @@
           '';
 
           meta = {
-            description = "Discord Rich Presence for Steam, Last.fm, Jellyfin, MPD and local games";
+            description = "Discord Rich Presence for Steam, Jellyfin, MPD and local games";
             mainProgram = "steam-presence";
             license = lib.licenses.gpl3;
           };

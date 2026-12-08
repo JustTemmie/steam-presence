@@ -11,7 +11,6 @@ from src.steam_presence.config import Config
 from src.steam_presence.command_line_args import args
 
 from src.steam_presence.per_platform_cycle.jellyfin import run_jellyfin_cycle
-from src.steam_presence.per_platform_cycle.last_fm import run_last_fm_cycle
 from src.steam_presence.per_platform_cycle.local import run_local_cycle
 from src.steam_presence.per_platform_cycle.mpd import run_mpd_cycle
 from src.steam_presence.per_platform_cycle.steam import run_steam_cycle
@@ -46,7 +45,6 @@ class ServiceCooldown:
 class ServiceCooldowns:
     def __init__(self):
         self.epic_games_store = ServiceCooldown(config.epic_games_store.cooldown) # unused
-        self.last_fm = ServiceCooldown(config.last_fm.cooldown)
         self.jellyfin = ServiceCooldown(config.jellyfin.cooldown)
         self.local = ServiceCooldown(config.local.cooldown)
         self.mpd = ServiceCooldown(config.mpd.cooldown)
@@ -79,7 +77,6 @@ while True:
     _run_service("mpd", run_mpd_cycle)
     _run_service("local", run_local_cycle)
     _run_service("jellyfin", run_jellyfin_cycle)
-    _run_service("last_fm", run_last_fm_cycle)
     _run_service("steam", run_steam_cycle)
 
     logging.debug("Processing complete!")

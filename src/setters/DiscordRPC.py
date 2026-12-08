@@ -12,8 +12,7 @@ from src.steam_presence.config import Config, DiscordData, DiscordImage, Discord
 from src.steam_presence.interfaces import (
     DiscordFetchPayload, LocalGameFetchPayload,
     SteamFetchPayload, JellyfinFetchPayload,
-    MpdFetchPayload, LastFmFetchPayload,
-    Platforms)
+    MpdFetchPayload, Platforms)
 
 
 class DiscordRPC:
@@ -65,7 +64,6 @@ class DiscordRPC:
         self.local_payload: LocalGameFetchPayload = None
         self.jellyfin_payload: JellyfinFetchPayload = None
         self.mpd_payload: MpdFetchPayload = None
-        self.last_fm_payload: LastFmFetchPayload = None
         self.steam_grid_db_payload = None
         self.epic_games_store_payload = None
 
@@ -74,7 +72,6 @@ class DiscordRPC:
             # "epic_games_store": self.epic_games_store_payload,
             "discord": self.discord_payload,
             "jellyfin": self.jellyfin_payload,
-            "last_fm": self.last_fm_payload,
             "local": self.local_payload,
             "mpd": self.mpd_payload,
             "steam": self.steam_payload,

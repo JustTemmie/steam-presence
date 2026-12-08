@@ -75,7 +75,7 @@ class ConfigApp(GenericConfig):
         self.whitelist: list[str] = []
         # in the format of `"a": "b"`, ignore information from fetcher b if fetcher a is in memory
         self.presedence_rules: dict[str: str] = {
-            # "mpd": "last_fm" # in this example, mpd takes presedence over last.fm
+            # "steam": "local" # in this example, steam takes presedence over local
         }
 
 class ConfigDiscord(GenericConfig):
@@ -315,41 +315,6 @@ class ConfigMpd(GenericConfig):
             ]
         }
 
-class ConfigLastFm(GenericConfig):
-    def __init__(self):
-        self.enabled: bool = False
-        self.cooldown: int = 15
-        self.users: list[LastFmUser] = []
-
-        self.app_name: str = "Last.fm"
-        self.inject_discord_status_data: bool = True
-        self.discord_status_data: DiscordData = {
-            "activity_type": ActivityType.LISTENING,
-            "status_display_type": StatusDisplayType.DETAILS,
-            "status_lines": [
-                "{last_fm.track_name}",
-                "{last_fm.artist_name}",
-            ],
-            "large_images": [
-                {
-                    "image": "{last_fm.album_art}",
-                    "label": "{last_fm.album_name}",
-                    "url": "{last_fm.track_url}",
-                },
-                {
-                    "image": "{last_fm.album_art}",
-                    "url": "{last_fm.track_url}",
-                },
-                {
-                    "image": "{last_fm.album_art}",
-                    "label": "{last_fm.album_name}",
-                },
-                {
-                    "image": "{last_fm.album_art}",
-                },
-            ],
-        }
-
 
 def _deep_merge(original, update):
     for key, value in update.items():
@@ -422,18 +387,6 @@ class JellyfinInstance(PathBacked):
         "public_url_path": ("public_url", _to_optional_str),
     }
 
-@dataclass
-class LastFmUser(PathBacked):
-    api_key: str = ""
-    username: str = ""
-
-    api_key_path: Path | None = None
-    username_path: Path | None = None
-
-    _path_fields: ClassVar = {
-        "api_key_path": ("api_key", _to_str),
-        "username_path": ("username", _to_str),
-    }
 
 @dataclass
 class LocalProcess:
@@ -456,7 +409,6 @@ class Config:
         self.jellyfin = ConfigJellyfin()
         self.local = ConfigLocal()
         self.mpd = ConfigMpd()
-        self.last_fm = ConfigLastFm()
 
     def load(self, config_path="config.json"):
         logging.debug("Loading config file")
@@ -476,7 +428,6 @@ class Config:
         self.jellyfin.initialize(config.get("jellyfin", {}))
         self.local.initialize(config.get("local", {}))
         self.mpd.initialize(config.get("mpd", {}))
-        self.last_fm.initialize(config.get("last_fm", {}))
 
 
         if self.mpd.music_library_base_path.startswith("~"):

@@ -13,7 +13,7 @@ let
 in
 {
   options.services.steam-presence = {
-    enable = lib.mkEnableOption "steam-presence (Discord Rich Presence for Steam, Last.fm, Jellyfin, MPD and local games)";
+    enable = lib.mkEnableOption "steam-presence (Discord Rich Presence for Steam, Jellyfin, MPD and local games)";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -32,7 +32,7 @@ in
         `src/steam_presence/config.py`.
 
         Top-level sections: `app`, `discord`, `steam_grid_db`, `steam`,
-        `epic_games_store`, `jellyfin`, `local`, `mpd`, `last_fm`.
+        `epic_games_store`, `jellyfin`, `local`, `mpd`.
 
         Note: this ends up in the world-readable Nix store. If it contains
         API keys you don't want other local users to read, use `configFile`
@@ -40,7 +40,6 @@ in
       '';
       example = lib.literalExpression ''
         {
-          app.presedence_rules.mpd = "last_fm";
           discord.enabled = true;
           steam = {
             enabled = true;
