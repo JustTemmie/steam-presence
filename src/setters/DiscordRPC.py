@@ -110,7 +110,7 @@ class DiscordRPC:
         if app_name.casefold() in map(str.casefold, self.config.app.blacklist):
             logging.info("%s is in the blacklist, skipping RPC object creation.", app_name)
             return False
-        
+
 
         # skip app if it's not found in the whitelist
         if (

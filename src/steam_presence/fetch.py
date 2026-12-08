@@ -56,7 +56,7 @@ def fetch(
             timeout = 5
         )
 
-        logging.debug("fetching:", r.status_code, url)
+        logging.debug("fetching: %s, %s", r.status_code, url)
 
         if r.status_code != 200:
             return
