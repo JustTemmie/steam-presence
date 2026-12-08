@@ -1,16 +1,16 @@
-beautifulsoup4
-requests
+beautifulsoup4 == 4.15.*
+requests == 2.*
 
-pypresence
+pypresence == 4.6.*
 
 # used to check the resolution of images
-pillow
+pillow == 13.*
 
 # used to extract images from music files
-mutagen
+mutagen == 1.48.*
 
 # steam
 # browser-cookie3 # fetching browser cookies
 
 # local games
-psutil
+psutil == 7.*
