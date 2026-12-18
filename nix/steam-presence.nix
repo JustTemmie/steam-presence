@@ -49,7 +49,7 @@ in
             enabled = true;
             processes = [ { process_name = "AppRun"; display_name = "Ship of Harkinian"; } ];
           };
-          mpd = { enabled = true; catbox = true; uguu = true; };
+          mpd = { enabled = true; catbox = true; tmpfiles = true; };
         }
       '';
     };

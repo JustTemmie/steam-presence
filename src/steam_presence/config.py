@@ -282,7 +282,7 @@ class ConfigMpd(GenericConfig):
 
         self.music_library_base_path: Optional[str] = "~/Music" # only used to read album art
         self.catbox: bool = False
-        self.uguu: bool = False
+        self.tmpfiles: bool = False # tmpfiles.org
 
         self.app_name: str = "MPD"
         self.inject_discord_status_data: bool = True

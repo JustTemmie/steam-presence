@@ -92,11 +92,11 @@ def get_coverart_link(config: Config, art_hash: str) -> Optional[str]:
             if catbox_link:
                 disk_cache.cache_store(bank="mpd", key=art_hash, value={"url": catbox_link}, ttl=72*3600)
                 return
-        
-        if config.mpd.uguu:
-            uguu_link = upload_file.upload_uguu_file(file_path)
-            if uguu_link:
-                disk_cache.cache_store(bank="mpd", key=art_hash, value={"url": uguu_link}, ttl=3*3600)
+
+        if config.mpd.tmpfiles:
+            tmpfiles_link = upload_file.upload_tmpfiles_file(file_path, ttl=172800)
+            if tmpfiles_link:
+                disk_cache.cache_store(bank="mpd", key=art_hash, value={"url": tmpfiles_link}, ttl=172800)
                 return
 
     threading.Thread(target=upload_task, daemon=True).start()
